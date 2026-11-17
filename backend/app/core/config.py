@@ -1,0 +1,68 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import List
+from pathlib import Path
+
+# Base directory for the backend (points to /backend)
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class Settings(BaseSettings):
+    APP_NAME: str = "Video RAG Learning Assistant Backend"
+    DEBUG: bool = True
+    PORT: int = 8000
+    HOST: str = "127.0.0.1"
+    
+    # CORS (Allows React + Vite frontend access)
+    CORS_ORIGINS: List[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "*"
+    ]
+    
+    # SQLite Database (always resolves correctly regardless of current working directory)
+    DATABASE_URL: str = f"sqlite:///{DATA_DIR.as_posix()}/app.db"
+    
+    # Cloud AI API Key (Gemini)
+    GEMINI_API_KEY: str = ""
+    
+    # JWT Authentication
+    SECRET_KEY: str = "learnlens-ai-secret-key-change-this-in-production-2024"
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    
+    # Upload limits & directories
+    MAX_UPLOAD_SIZE_MB: int = 100
+    UPLOAD_DIR: str = str(DATA_DIR / "uploads")
+    FRAMES_DIR: str = str(DATA_DIR / "frames")
+    
+    # Allowed file extensions for video upload
+    ALLOWED_EXTENSIONS: List[str] = [".mp4", ".mov", ".webm", ".m4v"]
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    @property
+    def upload_path(self) -> Path:
+        path = Path(self.UPLOAD_DIR)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def frames_path(self) -> Path:
+        path = Path(self.FRAMES_DIR)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
+settings = Settings()

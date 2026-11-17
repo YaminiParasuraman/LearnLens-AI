@@ -1,0 +1,395 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Trophy,
+  ArrowRight,
+  Check,
+  X,
+  Sparkles,
+  Loader2,
+  RotateCw,
+  ChevronLeft,
+  ChevronRight,
+  HelpCircle,
+  Award
+} from 'lucide-react';
+import { fetchVideoQuizzes, generateQuizzes, submitQuizAnswers } from '../../services/api';
+
+export default function QuizCard({ videoId, onViewAll }) {
+  const [quizzes, setQuizzes] = useState([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [selectedAnswers, setSelectedAnswers] = useState({});
+  const [submissionResult, setSubmissionResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+
+  // Load quizzes when videoId changes
+  useEffect(() => {
+    if (!videoId) return;
+    let cancelled = false;
+
+    async function load() {
+      setLoading(true);
+      setError(null);
+      setSubmissionResult(null);
+      setSelectedAnswers({});
+      setCurrentIndex(0);
+      try {
+        const data = await fetchVideoQuizzes(videoId);
+        if (!cancelled) setQuizzes(data || []);
+      } catch (err) {
+        if (!cancelled) setError(err.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  const handleGenerate = async () => {
+    if (!videoId || generating) return;
+    setGenerating(true);
+    setError(null);
+    setSubmissionResult(null);
+    setSelectedAnswers({});
+    setCurrentIndex(0);
+    try {
+      const data = await generateQuizzes(videoId, 5);
+      setQuizzes(data || []);
+    } catch (err) {
+      setError(err.message || 'Failed to generate quiz questions');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleSelectOption = (quizId, optId) => {
+    if (submissionResult) return; // Prevent changing after submission
+    setSelectedAnswers((prev) => ({
+      ...prev,
+      [quizId]: optId
+    }));
+  };
+
+  const handleSubmit = async () => {
+    if (!videoId || submitting || quizzes.length === 0) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      // Build answers array
+      const answersPayload = quizzes.map((q) => ({
+        quiz_id: q.id,
+        selected_option: selectedAnswers[q.id] || ''
+      }));
+      const res = await submitQuizAnswers(videoId, answersPayload);
+      setSubmissionResult(res);
+    } catch (err) {
+      setError(err.message || 'Failed to submit quiz');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRetake = () => {
+    setSelectedAnswers({});
+    setSubmissionResult(null);
+    setCurrentIndex(0);
+  };
+
+  const currentQ = quizzes[currentIndex];
+  const evalForCurrent = submissionResult?.results?.find((r) => r.quiz_id === currentQ?.id);
+
+  // Normalize options array
+  let currentOptions = [];
+  if (currentQ?.options) {
+    if (Array.isArray(currentQ.options)) {
+      currentOptions = currentQ.options;
+    } else if (typeof currentQ.options === 'string') {
+      try {
+        currentOptions = JSON.parse(currentQ.options);
+      } catch {}
+    }
+  }
+
+  const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
+
+  return (
+    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between">
+      {/* Header */}
+      <div>
+        <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
+          <div className="flex items-center gap-2">
+            <div className="text-amber-400">
+              <Trophy className="w-4 h-4" />
+            </div>
+            <h3 className="font-semibold text-white text-sm tracking-wide">Quiz Generator</h3>
+            {quizzes.length > 0 && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-mono">
+                {quizzes.length} MCQs
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {quizzes.length > 0 && (
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={generating}
+                title="Generate fresh questions"
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+              >
+                {generating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RotateCw className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onViewAll}
+              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition"
+            >
+              <span>View All</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mt-2.5 p-2 bg-red-500/10 border border-red-500/30 rounded-xl text-[11px] text-red-400">
+            {error}
+          </div>
+        )}
+
+        {/* Loading state */}
+        {loading ? (
+          <div className="py-8 flex items-center justify-center text-slate-500 text-xs">
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+            Loading quiz questions...
+          </div>
+        ) : quizzes.length === 0 ? (
+          /* Empty state */
+          <div className="py-6 text-center">
+            <p className="text-xs text-slate-400 mb-3">
+              No multiple-choice questions created yet for this lecture.
+            </p>
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={generating || !videoId}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-orange-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-amber-600/30 transition disabled:opacity-50"
+            >
+              {generating ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Generating 4-Option MCQs...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Create Quiz from Lecture
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          /* Active Question Carousel */
+          <div className="mt-2.5">
+            {/* Stepper bar */}
+            <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-slate-300">
+                  Question {currentIndex + 1} of {quizzes.length}
+                </span>
+                {currentQ.question_type && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] uppercase font-semibold tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                    {currentQ.question_type.replace('_', ' ')}
+                  </span>
+                )}
+                {currentQ.timestamp && (
+                  <span className="text-[10px] text-slate-500 font-mono">
+                    [{currentQ.timestamp}]
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCurrentIndex((idx) => Math.max(0, idx - 1))}
+                  disabled={currentIndex === 0}
+                  className="p-1 rounded hover:bg-slate-800 disabled:opacity-30 text-slate-300"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCurrentIndex((idx) => Math.min(quizzes.length - 1, idx + 1))}
+                  disabled={currentIndex === quizzes.length - 1}
+                  className="p-1 rounded hover:bg-slate-800 disabled:opacity-30 text-slate-300"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Score Banner when submitted */}
+            {submissionResult && (
+              <div
+                className={`mb-3 p-2.5 rounded-xl border flex items-center justify-between ${
+                  submissionResult.percentage >= 70
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Award className="w-4 h-4 shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold leading-tight">
+                      Score: {submissionResult.score} / {submissionResult.total} (
+                      {submissionResult.percentage}%)
+                    </p>
+                    <p className="text-[10px] opacity-80">
+                      {submissionResult.percentage >= 70
+                        ? 'Excellent mastery of the lecture!'
+                        : 'Review the lecture explanations below.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRetake}
+                  className="text-[10px] font-semibold underline px-2 py-1 rounded hover:bg-white/10 transition"
+                >
+                  Retake
+                </button>
+              </div>
+            )}
+
+            {/* Question Text */}
+            <p className="text-xs font-semibold text-slate-100 mb-2 leading-relaxed">
+              {currentQ.question}
+            </p>
+
+            {/* 4 Options */}
+            <div className="space-y-1.5">
+              {currentOptions.map((opt) => {
+                const optId = opt.id;
+                const isSelected = selectedAnswers[currentQ.id] === optId;
+
+                // Color coding post-submission
+                let optionStyle = 'bg-[#151c30] hover:bg-[#19223b] border-slate-800/80 text-slate-300';
+                let badgeStyle = 'bg-slate-800 text-slate-400';
+                let iconEl = null;
+
+                if (submissionResult) {
+                  const isCorrectAnswer = (optId === currentQ.correct_answer?.trim()?.toUpperCase());
+                  if (isCorrectAnswer) {
+                    optionStyle = 'bg-emerald-950/40 border-emerald-500/80 text-emerald-200 font-semibold';
+                    badgeStyle = 'bg-emerald-600 text-white';
+                    iconEl = <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+                  } else if (isSelected && !isCorrectAnswer) {
+                    optionStyle = 'bg-red-950/40 border-red-500/80 text-red-200 font-medium';
+                    badgeStyle = 'bg-red-600 text-white';
+                    iconEl = <X className="w-3.5 h-3.5 text-red-400 shrink-0" />;
+                  } else {
+                    optionStyle = 'bg-[#151c30]/40 border-slate-800/40 text-slate-500';
+                    badgeStyle = 'bg-slate-800/50 text-slate-500';
+                  }
+                } else if (isSelected) {
+                  optionStyle = 'bg-[#1e274a] border-indigo-500/80 text-white font-medium shadow-sm';
+                  badgeStyle = 'bg-indigo-600 text-white';
+                  iconEl = <Check className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
+                }
+
+                return (
+                  <button
+                    key={optId}
+                    type="button"
+                    onClick={() => handleSelectOption(currentQ.id, optId)}
+                    disabled={Boolean(submissionResult)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between border transition-all ${optionStyle}`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[10px] shrink-0 ${badgeStyle}`}
+                      >
+                        {optId}
+                      </span>
+                      <span className="text-[11px] leading-snug">{opt.text}</span>
+                    </div>
+                    {iconEl}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Explanation box after submission */}
+            {submissionResult && currentQ.explanation && (
+              <div className="mt-2.5 p-2 bg-slate-900/90 border border-slate-800 rounded-xl text-[11px] text-slate-300">
+                <span className="font-semibold text-indigo-400 block mb-0.5">
+                  Lecture Grounding & Explanation:
+                </span>
+                <p className="leading-relaxed text-slate-400">{currentQ.explanation}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Footer Submit / Check Answer Button */}
+      {quizzes.length > 0 && (
+        <div className="mt-3.5 pt-2 border-t border-slate-800/80 flex items-center gap-2">
+          {!submissionResult ? (
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={submitting || answeredCount === 0}
+              className="w-full py-2 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-indigo-600/30 transition disabled:opacity-50 flex items-center justify-center gap-1.5"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Evaluating Answers...
+                </>
+              ) : (
+                <>
+                  <span>Submit Quiz</span>
+                  <span className="text-[10px] opacity-80">
+                    ({answeredCount}/{quizzes.length} answered)
+                  </span>
+                </>
+              )}
+            </button>
+          ) : (
+            <div className="w-full flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRetake}
+                className="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-xl transition"
+              >
+                Retake Quiz
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={generating}
+                className="flex-1 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1"
+              >
+                {generating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                New Quiz
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

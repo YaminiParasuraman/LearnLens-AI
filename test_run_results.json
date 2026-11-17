@@ -1,0 +1,170 @@
+[
+  {
+    "num": 8,
+    "title": "Register a new user",
+    "expected": "Status 201 + valid JWT + user profile returned",
+    "actual": "User user_a37a66@learnlens.ai registered, Token created",
+    "status": "PASS"
+  },
+  {
+    "num": 9,
+    "title": "Register using an existing email",
+    "expected": "HTTP 409 Conflict with 'already exists'",
+    "actual": "HTTP 409: An account with this email address already exists. Please sign in instead.",
+    "status": "PASS"
+  },
+  {
+    "num": 10,
+    "title": "Submit mismatched / invalid password",
+    "expected": "HTTP 400 validation rejection",
+    "actual": "HTTP 400: Password must be at least 8 characters long.",
+    "status": "PASS"
+  },
+  {
+    "num": 11,
+    "title": "Submit a weak password",
+    "expected": "HTTP 400 detailing minimum 8 characters rule",
+    "actual": "HTTP 400: Password must be at least 8 characters long.",
+    "status": "PASS"
+  },
+  {
+    "num": 12,
+    "title": "Submit empty fields during registration",
+    "expected": "Rejected by validation constraints",
+    "actual": "Rejected: ValidationError",
+    "status": "PASS"
+  },
+  {
+    "num": 1,
+    "title": "Login with valid credentials",
+    "expected": "Status 200 + valid JWT token and user details",
+    "actual": "Authenticated user_a37a66@learnlens.ai, JWT generated",
+    "status": "PASS"
+  },
+  {
+    "num": 2,
+    "title": "Login with an incorrect password",
+    "expected": "HTTP 401 Invalid email or password",
+    "actual": "HTTP 401: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 3,
+    "title": "Login with an invalid email",
+    "expected": "HTTP 401 Invalid email or password",
+    "actual": "HTTP 401: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 4,
+    "title": "Login with empty fields",
+    "expected": "HTTP 401 Unauthorized rejecting blank credentials",
+    "actual": "HTTP 401: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 5,
+    "title": "Refresh dashboard after login (Session restoration)",
+    "expected": "Token successfully verifies and restores active user",
+    "actual": "Restored user Alex Mercer (user_a37a66@learnlens.ai)",
+    "status": "PASS"
+  },
+  {
+    "num": 6,
+    "title": "Access dashboard without logging in",
+    "expected": "Rejected: decode returns None, blocking unauthenticated access",
+    "actual": "Decode result: None",
+    "status": "PASS"
+  },
+  {
+    "num": 7,
+    "title": "Logout successfully (Session destruction)",
+    "expected": "Discards token; empty token returns None / 401",
+    "actual": "Cleared session validation: None",
+    "status": "PASS"
+  },
+  {
+    "num": 13,
+    "title": "Load existing user settings",
+    "expected": "Preferences dict loaded from database",
+    "actual": "Retrieved: {}",
+    "status": "PASS"
+  },
+  {
+    "num": 14,
+    "title": "Update the profile name",
+    "expected": "Profile full_name updated in database to new value",
+    "actual": "Updated full_name: 'Alex Mercer, M.Sc.'",
+    "status": "PASS"
+  },
+  {
+    "num": 15,
+    "title": "Change the password securely",
+    "expected": "Verifies current password, stores new PBKDF2 hash, invalidates old",
+    "actual": "Old pass valid: False, New pass valid: True",
+    "status": "PASS"
+  },
+  {
+    "num": 16,
+    "title": "Change the theme preference",
+    "expected": "Theme preference 'light' saved to database",
+    "actual": "Saved theme: light",
+    "status": "PASS"
+  },
+  {
+    "num": 17,
+    "title": "Change AI answer preferences",
+    "expected": "AI answer style and length preferences updated",
+    "actual": "Style: exam_focused, Length: detailed",
+    "status": "PASS"
+  },
+  {
+    "num": 18,
+    "title": "Change video processing preferences",
+    "expected": "Frame interval and OCR settings updated in DB",
+    "actual": "Interval: 15, OCR: False",
+    "status": "PASS"
+  },
+  {
+    "num": 19,
+    "title": "Save settings and refresh the page",
+    "expected": "Fresh DB query returns all updated settings intact",
+    "actual": "All verified: theme=light, interval=15",
+    "status": "PASS"
+  },
+  {
+    "num": 20,
+    "title": "Verify settings persist after logout and login",
+    "expected": "New session restores all persistent user preferences",
+    "actual": "Post-login theme: light, interval: 15",
+    "status": "PASS"
+  },
+  {
+    "num": 21,
+    "title": "Verify passwords are cryptographically hashed",
+    "expected": "PBKDF2-HMAC-SHA256 with 260k iterations stored, plain-text never saved",
+    "actual": "Hash format: pbkdf2_sha256$260000$8a6343fef... [length=118]",
+    "status": "PASS"
+  },
+  {
+    "num": 22,
+    "title": "Verify settings isolation between users",
+    "expected": "User 1 and User 2 receive only their own scoped settings",
+    "actual": "User 1 theme=light, User 2 theme=dark",
+    "status": "PASS"
+  },
+  {
+    "num": 23,
+    "title": "Protected endpoints reject unauthenticated requests",
+    "expected": "HTTP 401 Unauthorized: 'Not authenticated'",
+    "actual": "HTTP 401: Not authenticated",
+    "status": "PASS"
+  },
+  {
+    "num": 24,
+    "title": "Expired tokens rejected / session invalidated",
+    "expected": "HTTP 401 'Invalid or expired token'",
+    "actual": "HTTP 401: Invalid or expired token",
+    "status": "PASS"
+  }
+]

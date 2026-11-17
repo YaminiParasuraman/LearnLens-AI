@@ -1,0 +1,18 @@
+# Lightweight FastAPI stack for 8 GB RAM laptop
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+sqlalchemy>=2.0.0
+pydantic>=2.8.0
+pydantic-settings>=2.4.0
+python-multipart>=0.0.9
+imageio-ffmpeg>=0.5.1
+
+# Cloud AI SDK (Offloads all AI computation to cloud; zero local model weights)
+google-genai>=0.1.1
+
+# Authentication
+passlib[bcrypt]>=1.7.4
+python-jose[cryptography]>=3.3.0
+
+# Testing
+httpx>=0.27.0
