@@ -53,4 +53,11 @@ backend/data/uploads/*
 *.swo
 .DS_Store
 Thumbs.db
-
+.env
+.env.*
+!.env.example
+node_modules/
+venv/
+.venv/
+__pycache__/
+*.pyc
