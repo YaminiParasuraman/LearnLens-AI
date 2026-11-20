@@ -1,126 +1,382 @@
-# Video RAG Learning Assistant
+# 🎓 LearnLens AI — Video RAG Learning Assistant
 
-A lightweight, modular learning assistant that allows users to upload educational videos, extract structured knowledge transcripts, and ask questions with timestamp-grounded citations.
+LearnLens AI is an intelligent, multimodal video learning assistant designed to transform educational lectures into interactive learning experiences.
 
-Engineered specifically for **8 GB RAM laptops** with minimal local overhead.
+Users can upload lecture videos or import YouTube educational videos, extract transcripts and visual slide frames, generate structured exam-ready study notes, take interactive quizzes, and ask questions with precise timestamp-grounded answers.
 
----
-
-## ⚡ 8 GB RAM Optimization Principles
-
-1. **Zero Local AI Model Weights**: Uses Cloud AI APIs (Google Gemini Cloud API) for embeddings and LLM responses. No Ollama, no PyTorch, no local weights loaded into RAM.
-2. **File-based SQLite**: No background database servers (PostgreSQL, MySQL) consuming memory.
-3. **Subprocess FFmpeg**: Audio extraction and duration probes execute via lightweight system CLI subprocesses instead of memory-heavy Python AV bindings.
-4. **Vite + React**: Minimal development memory footprint (< 100MB RAM) compared to heavy frameworks.
+The application is designed for high performance and low local resource consumption, making it suitable for laptops with **8 GB RAM**.
 
 ---
 
-## 📁 Project Structure & Folder Purpose
+## ✨ Key Features
+
+### 1. Multimodal Video Ingestion & Processing
+- Upload videos in MP4, MOV, WEBM, and M4V formats.
+- Import educational videos directly from YouTube.
+- Extract audio from videos using FFmpeg.
+- Automatically sample video frames at regular intervals.
+- Generate transcripts using speech-to-text processing.
+- Extract slide text using Tesseract OCR.
+
+### 2. Timestamp-Grounded Multimodal RAG
+- Retrieve relevant information from lecture transcripts.
+- Process contextual transcript chunks with timestamps.
+- Generate embeddings using Google Gemini.
+- AI-powered question answering using retrieved lecture context.
+- Provide relevant timestamps for answers.
+- Navigate directly to the corresponding video position.
+- Use visual frames as supporting evidence when available.
+
+### 3. Persistent Chat History & Multi-User Isolation
+- Save conversations and messages in SQLite.
+- Restore previous chat sessions.
+- Maintain chat history after page navigation and browser reloads.
+- Keep videos, conversations, and study notes isolated between user accounts.
+
+### 4. Automated Study Tools
+
+**Study Notes Generator**
+- Generate structured study notes automatically.
+- Organize notes into eight sections:
+  1. Introduction
+  2. Concepts
+  3. Definitions
+  4. Examples
+  5. Code
+  6. Diagrams
+  7. Key Points
+  8. Summary
+- Export notes in Markdown format.
+
+**Interactive Quiz Generator**
+- Generate multiple-choice questions.
+- Support conceptual, definition-based, and application-based questions.
+- Provide instant scoring.
+- Display correct answers and explanations.
+
+**Conversation History**
+- Save previous question-and-answer sessions.
+- Review previous discussions.
+- Access relevant timestamps from chat history.
+
+### 5. Modern Responsive User Interface
+- Modern dark navy and purple interface.
+- Responsive design for desktop, tablet, and mobile.
+- Interactive video player.
+- Transcript browsing.
+- Visual frame gallery.
+- Navigation between Dashboard, AI Assistant, Study Notes, Quiz, History, and Settings.
+
+---
+
+## ⚡ 8 GB RAM Optimization
+
+LearnLens AI is designed to reduce local hardware requirements through the following approaches:
+
+1. **Cloud-Based AI Processing:** Uses Google Gemini APIs for embeddings and language model generation instead of loading large AI models locally.
+2. **SQLite Database:** Uses an embedded SQLite database with WAL mode to avoid a separate database server.
+3. **FFmpeg Processing:** Uses lightweight command-line subprocesses for video and audio processing.
+4. **React and Vite:** Uses a modern frontend development environment designed for efficient local execution.
+
+Actual memory usage depends on video size, processing workload, browser usage, and system configuration.
+
+---
+
+## 🛠️ Technology Stack
+
+| Component | Technology |
+|---|---|
+| Frontend | React.js |
+| Build Tool | Vite |
+| Styling | Tailwind CSS |
+| Backend | Python, FastAPI |
+| Database | SQLite |
+| ORM | SQLAlchemy |
+| AI Model | Google Gemini |
+| Embeddings | Google Gemini Embeddings |
+| Video Processing | FFmpeg |
+| Speech Processing | Speech-to-Text |
+| OCR | Tesseract OCR |
+| Authentication | JWT |
+| API Communication | REST API |
+
+---
+
+## 📁 Project Structure
 
 ```text
-learning-assistant/
+learning-assistent/
+│
 ├── backend/
 │   ├── app/
-│   │   ├── api/             # API routing layer
-│   │   │   ├── deps.py      # Dependency injections (e.g. database sessions)
-│   │   │   └── v1/          # Versioned API routes
-│   │   │       ├── router.py# Aggregates v1 endpoints
-│   │   │       ├── videos.py# Video upload and metadata endpoints
-│   │   │       └── chat.py  # RAG queries & question-answering endpoints
-│   │   ├── core/            # Configuration and settings (.env loader)
-│   │   ├── db/              # SQLite connection, session factory, and declarative Base
-│   │   ├── models/          # SQLAlchemy ORM models (Video, TranscriptChunk, ChatMessage)
-│   │   ├── schemas/         # Pydantic schemas for request/response validation
-│   │   ├── services/        # Business logic layer
-│   │   │   ├── video_service.py # Ingestion & FFmpeg coordinator
-│   │   │   ├── ai_service.py    # Cloud AI API client (Gemini)
-│   │   │   └── rag_service.py   # Chunking, search & prompt synthesis
-│   │   ├── utils/           # Utility functions (FFmpeg subprocess wrappers)
-│   │   └── main.py          # FastAPI application entrypoint, CORS & startup
-│   ├── data/                # Local data storage (gitignored)
-│   │   ├── uploads/         # Uploaded video files
-│   │   └── app.db           # SQLite database
-│   ├── requirements.txt     # Minimal backend dependencies
-│   └── .env.example         # Environment variables template
+│   │   ├── api/
+│   │   │   ├── auth.py
+│   │   │   ├── deps.py
+│   │   │   └── endpoints.py
+│   │   │
+│   │   ├── core/
+│   │   │   ├── config.py
+│   │   │   └── security.py
+│   │   │
+│   │   ├── db/
+│   │   │   ├── base.py
+│   │   │   ├── seed.py
+│   │   │   └── session.py
+│   │   │
+│   │   ├── models/
+│   │   │   └── models.py
+│   │   │
+│   │   ├── schemas/
+│   │   │   └── schemas.py
+│   │   │
+│   │   ├── services/
+│   │   │   ├── ai_service.py
+│   │   │   ├── ocr_service.py
+│   │   │   ├── rag_service.py
+│   │   │   ├── video_processor.py
+│   │   │   └── youtube_service.py
+│   │   │
+│   │   ├── utils/
+│   │   │   └── ffmpeg.py
+│   │   │
+│   │   └── main.py
+│   │
+│   ├── data/
+│   │   ├── uploads/
+│   │   ├── frames/
+│   │   └── app.db
+│   │
+│   ├── requirements.txt
+│   └── .env.example
 │
 ├── frontend/
 │   ├── src/
-│   │   ├── assets/          # Icons, logos, and static image assets
-│   │   ├── components/      # Modular, reusable UI components
-│   │   │   ├── common/      # Generic shared UI (Navbar, buttons, loaders)
-│   │   │   ├── video/       # VideoPlayer with timestamp seeking
-│   │   │   └── chat/        # RAG ChatBox, message bubbles, citation chips
-│   │   ├── pages/           # View layouts
-│   │   │   ├── HomePage.jsx      # Video upload & library dashboard
-│   │   │   └── WorkspacePage.jsx # Synchronized Video Player + Chat workspace
-│   │   ├── services/        # Frontend API client (Fetch wrappers)
-│   │   ├── utils/           # Formatting utilities (timestamp formatting)
-│   │   ├── App.jsx          # Root view controller
-│   │   ├── main.jsx         # React application entrypoint
-│   │   └── index.css        # Tailwind CSS imports
-│   ├── index.html           # HTML5 entrypoint
-│   ├── package.json         # Frontend dependencies and scripts
-│   ├── vite.config.js       # Vite configuration with API reverse proxy
-│   ├── tailwind.config.js   # Tailwind CSS configuration
-│   └── postcss.config.js    # PostCSS plugins
+│   │   ├── components/
+│   │   ├── contexts/
+│   │   ├── pages/
+│   │   ├── services/
+│   │   ├── utils/
+│   │   ├── App.jsx
+│   │   ├── main.jsx
+│   │   └── index.css
+│   │
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.js
+│   ├── tailwind.config.js
+│   └── postcss.config.js
 │
-├── .gitignore               # Global ignore rules
-└── README.md                # Project documentation
+├── .gitignore
+└── README.md
 ```
 
 ---
 
 ## 🛠️ Prerequisites
 
-1. **Python 3.10+**
-2. **Node.js 18+ & npm**
-3. **FFmpeg**: Ensure `ffmpeg` and `ffprobe` are installed and available in your system `PATH`:
-   - **Windows**: Install via `winget install Gyan.FFmpeg` or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add its `bin` folder to your system environment variables.
-   - Verify by running: `ffmpeg -version`
+Install the following software before running the application:
+
+1. Python 3.10 or higher.
+2. Node.js 18 or higher.
+3. npm.
+4. FFmpeg and FFprobe.
+5. Tesseract OCR.
+6. Google Gemini API Key.
+
+### Install FFmpeg on Windows
+
+Open PowerShell:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+Verify installation:
+
+```powershell
+ffmpeg -version
+ffprobe -version
+```
+
+### Install Tesseract OCR
+
+Download the Windows installer:
+
+https://github.com/UB-Mannheim/tesseract/wiki
+
+Verify installation:
+
+```powershell
+tesseract --version
+```
+
+### Get Google Gemini API Key
+
+1. Visit https://aistudio.google.com/
+2. Sign in with your Google account.
+3. Generate an API key.
+4. Store the key securely in your backend environment file.
 
 ---
 
-## 🚀 Getting Started
+## 🚀 Installation and Setup
 
-### 1. Backend Setup
+### Step 1: Clone the Repository
+
+```bash
+git clone https://github.com/YaminiParasuraman/learningAssistent.git
+```
+
+Navigate to the project:
+
+```bash
+cd learningAssistent
+```
+
+### Step 2: Backend Setup
+
+Navigate to the backend:
 
 ```bash
 cd backend
-
-# Create and activate virtual environment
-python -m venv venv
-
-# Windows:
-venv\Scripts\activate
-# Linux/macOS:
-# source venv/bin/activate
-
-# Install minimal dependencies
-pip install -r requirements.txt
-
-# Configure environment variables
-copy .env.example .env   # On Windows (or 'cp .env.example .env' on Linux/macOS)
-
-# Start FastAPI server
-uvicorn app.main:app --reload --port 8000
 ```
 
-FastAPI will start at `http://127.0.0.1:8000`. You can test the interactive API docs at `http://127.0.0.1:8000/docs`.
+Create a virtual environment:
 
-### 2. Frontend Setup
+```bash
+python -m venv venv
+```
 
-In a new terminal:
+Activate the environment on Windows PowerShell:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Create the environment file:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Open `backend/.env` and configure your Gemini API key using the variable name expected by your backend configuration.
+
+Example:
+
+```env
+GEMINI_API_KEY=your_actual_api_key
+```
+
+Start the backend server:
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Backend API:
+
+http://127.0.0.1:8000
+
+Swagger API Documentation:
+
+http://127.0.0.1:8000/docs
+
+### Step 3: Frontend Setup
+
+Open another terminal.
+
+Navigate to the frontend:
 
 ```bash
 cd frontend
+```
 
-# Install dependencies
+Install dependencies:
+
+```bash
 npm install
+```
 
-# Start Vite development server
+Start the frontend:
+
+```bash
 npm run dev
 ```
 
-The frontend will start at `http://localhost:5173`.
-Requests to `/api/*` are automatically proxied to the backend at `http://127.0.0.1:8000`.
+Open the application:
+
+http://localhost:5173
+
+---
+
+## 🧪 Testing
+
+### Backend Testing
+
+If the corresponding test files are present:
+
+```bash
+cd backend
+python tests/run_24_scenarios.py
+python tests/test_auth_suite.py
+```
+
+### Frontend Testing
+
+Navigate to the frontend:
+
+```bash
+cd frontend
+```
+
+Run the production build:
+
+```bash
+npm run build
+```
+
+A successful build generates the production files in the `dist` directory.
+
+---
+
+## 🔒 Security and Privacy
+
+- Passwords are securely hashed using PBKDF2-HMAC-SHA256 with individual salts, as implemented in the authentication system.
+- JWT tokens are used for authenticated API access.
+- User-specific video and frame storage is maintained.
+- Database ownership checks protect user-specific resources.
+- API keys are stored in environment variables.
+- Private videos, database files, and user information should not be committed to a public repository.
+
+---
+
+## 🎯 Project Objective
+
+The main objective of LearnLens AI is to make video-based learning more interactive, efficient, and accessible.
+
+By combining Artificial Intelligence, Retrieval-Augmented Generation, multimodal video processing, and automated study tools, LearnLens AI transforms recorded lectures into searchable and interactive learning resources.
+
+Students can understand concepts, ask questions, generate notes, practice quizzes, and revise lecture content more effectively.
+
+---
+
+## 👩‍💻 Project Information
+
+**Project Name:** LearnLens AI
+
+**Project Type:** AI-Powered Video Learning Assistant
+
+**Repository:** https://github.com/YaminiParasuraman/learningAssistent
+
+**Primary Technologies:** React, FastAPI, Python, SQLite, Google Gemini, FFmpeg
+
+---
+
+⭐ If you find this project useful, consider giving the repository a star on GitHub.
 
