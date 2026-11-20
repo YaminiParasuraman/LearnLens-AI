@@ -10,11 +10,12 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-def _deterministic_local_embedding(text: str, dim: int = 768) -> List[float]:
+def _deterministic_local_embedding(text: str, dim: int = 3072) -> List[float]:
     """
     High-dimensional normalized feature vector generator used as fallback
     when no Cloud API key is configured or when offline.
     Uses word n-grams and hashing to ensure semantic similarity correlates with term overlap.
+    Default dimension is 3072 to match gemini-embedding-001 vectors.
     """
     vector = [0.0] * dim
     words = text.lower().split()
@@ -191,9 +192,11 @@ class CloudAIService:
         if visual_evidence:
             v_ts = visual_evidence.get("timestamp_formatted", f"{visual_evidence.get('timestamp', 0):.0f}s")
             v_desc = visual_evidence.get("visual_description", "")
+            v_ocr = visual_evidence.get("ocr_text", "")
+            ocr_line = f"\nVisible Slide/Screen Text (OCR): \"{v_ocr}\"" if v_ocr else ""
             visual_context = (
                 f"\n\nRELEVANT VIDEO FRAME / SLIDE EVIDENCE [Timestamp: {v_ts}]:\n"
-                f"Visual content on screen: {v_desc}"
+                f"Visual content on screen: {v_desc}{ocr_line}"
             )
 
         primary_chunk = evidence_chunks[0] if evidence_chunks else {}

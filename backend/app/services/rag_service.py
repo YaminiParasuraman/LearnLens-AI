@@ -34,63 +34,46 @@ class RAGService:
     - Persists conversation messages in SQLite.
     """
 
+    # Configurable chunking parameters
+    
+    CHUNK_MAX_SENTENCES = 5  # maximum number of transcript entries per chunk
+    CHUNK_OVERLAP = 2         # number of overlapping entries between consecutive chunks
+    RETRIEVAL_RELEVANCE_THRESHOLD = 0.30  # minimum cosine similarity to consider a chunk relevant
+
     @staticmethod
-    def chunk_transcripts(transcripts: List[Transcript], max_duration_sec: float = 40.0) -> List[Dict[str, Any]]:
+    def chunk_transcripts(transcripts: List[Transcript], max_duration_sec: float = 35.0) -> List[Dict[str, Any]]:
         """
-        Divides stored transcripts into small, cohesive chunks (Requirements 2 & 3).
-        Each chunk is associated with:
-        - video_id
-        - start_time
-        - end_time
-        - timestamp_formatted ("00:00 – 00:30")
-        - text
+        Split transcripts into overlapping, sentence‑based chunks while preserving the
+        original timestamps. Each chunk contains up to ``CHUNK_MAX_SENTENCES``
+        consecutive transcript entries and overlaps with the previous chunk by
+        ``CHUNK_OVERLAP`` entries. This keeps definitions and explanations together
+        when possible and provides context for queries that span chunk boundaries.
         """
         if not transcripts:
             return []
-
-        chunks = []
-        current_texts = []
-        current_start = None
-        current_end = None
-        video_id = transcripts[0].video_id
-
-        for seg in transcripts:
-            if current_start is None:
-                current_start = seg.start_time
-                current_end = seg.end_time
-                current_texts = [seg.text.strip()]
-            else:
-                duration_span = seg.end_time - current_start
-                if duration_span <= max_duration_sec:
-                    current_texts.append(seg.text.strip())
-                    current_end = seg.end_time
-                else:
-                    # Finalize current chunk
-                    combined_text = " ".join(current_texts)
-                    chunks.append({
-                        "video_id": video_id,
-                        "chunk_index": len(chunks) + 1,
-                        "start_time": current_start,
-                        "end_time": current_end,
-                        "timestamp_formatted": f"{format_seconds(current_start)} – {format_seconds(current_end)}",
-                        "text": combined_text
-                    })
-                    # Start new chunk
-                    current_start = seg.start_time
-                    current_end = seg.end_time
-                    current_texts = [seg.text.strip()]
-
-        if current_texts and current_start is not None:
-            combined_text = " ".join(current_texts)
+        # Ensure chronological order
+        transcripts = sorted(transcripts, key=lambda t: t.start_time)
+        chunks: List[Dict[str, Any]] = []
+        i = 0
+        chunk_idx = 1
+        while i < len(transcripts):
+            window = transcripts[i : i + CHUNK_MAX_SENTENCES]
+            if not window:
+                break
+            start_time = window[0].start_time
+            end_time = window[-1].end_time
+            text = " ".join(seg.text.strip() for seg in window)
             chunks.append({
-                "video_id": video_id,
-                "chunk_index": len(chunks) + 1,
-                "start_time": current_start,
-                "end_time": current_end,
-                "timestamp_formatted": f"{format_seconds(current_start)} – {format_seconds(current_end)}",
-                "text": combined_text
+                "video_id": window[0].video_id,
+                "chunk_index": chunk_idx,
+                "start_time": start_time,
+                "end_time": end_time,
+                "timestamp_formatted": f"{format_seconds(start_time)} – {format_seconds(end_time)}",
+                "text": text,
             })
-
+            # Advance with overlap
+            i += CHUNK_MAX_SENTENCES - CHUNK_OVERLAP
+            chunk_idx += 1
         return chunks
 
     @classmethod
@@ -200,11 +183,15 @@ class RAGService:
             if not frame_path.exists():
                 continue
 
-            # 1. Generate visual description if missing
+            # 1. Generate visual description if missing (incorporating OCR text if available)
             if not f.visual_description:
+                ocr_context = f" [Slide/Screen Text: {f.ocr_text}]" if f.ocr_text else ""
                 desc = cloud_ai_service.describe_frame(frame_path)
                 if desc:
-                    f.visual_description = desc
+                    f.visual_description = f"{desc}{ocr_context}" if ocr_context and ocr_context not in desc else desc
+                    updated_count += 1
+                elif f.ocr_text:
+                    f.visual_description = f"Lecture screen displaying: {f.ocr_text}"
                     updated_count += 1
 
             # 2. Generate embedding for visual description if missing
@@ -262,6 +249,7 @@ class RAGService:
                         "filename": frame.filename,
                         "image_url": f"/api/videos/{video_id}/frames/{frame.id}/image",
                         "visual_description": frame.visual_description,
+                        "ocr_text": frame.ocr_text,
                         "relevance_score": round(sim, 4)
                     })
             except Exception as e:
@@ -277,7 +265,9 @@ class RAGService:
         question: str,
         top_k: int = 3,
         conversation_id: Optional[int] = None,
-        db: Session = None
+        user_id: Optional[int] = None,
+        db: Session = None,
+        include_evidence: bool = True,
     ) -> Dict[str, Any]:
         """
         Orchestrates full Multimodal RAG workflow (Requirements 1-13):
@@ -308,8 +298,19 @@ class RAGService:
         found = ai_res.get("found_in_lecture", True)
         answer = ai_res.get("answer", "")
         explanation = ai_res.get("explanation", "")
-        primary_ts = ai_res.get("primary_timestamp", "00:00")
-        primary_evidence = ai_res.get("primary_evidence", "")
+
+        # Determine authoritative primary timestamp and evidence using stored IDs
+        if evidence_chunks:
+            primary_chunk = evidence_chunks[0]
+            primary_ts = format_seconds(primary_chunk.get("start_time"))
+            primary_evidence = primary_chunk.get("text", "")
+        elif best_visual:
+            # Use formatted timestamp from visual frame
+            primary_ts = best_visual.get("timestamp_formatted", format_seconds(best_visual.get("timestamp")))
+            primary_evidence = best_visual.get("visual_description", "")
+        else:
+            primary_ts = "Timestamp unavailable"
+            primary_evidence = ""
         visual_explanation = ai_res.get("visual_explanation")
 
         # Refine visual description with AI's explanation if available
@@ -334,14 +335,20 @@ class RAGService:
         try:
             conv = None
             if conversation_id:
-                conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+                conv_query = db.query(Conversation).filter(Conversation.id == conversation_id)
+                if user_id:
+                    conv_query = conv_query.filter(Conversation.user_id == user_id)
+                conv = conv_query.first()
             if not conv:
                 conv = Conversation(
                     video_id=video_id,
+                    user_id=user_id,
                     title=f"Chat: {question[:40]}..."
                 )
                 db.add(conv)
                 db.flush()
+            elif user_id and not conv.user_id:
+                conv.user_id = user_id
 
             user_msg = Message(
                 conversation_id=conv.id,
@@ -375,8 +382,36 @@ class RAGService:
                 "timestamp_formatted": best_visual["timestamp_formatted"],
                 "image_url": best_visual["image_url"],
                 "visual_description": best_visual["visual_description"],
+                "ocr_text": best_visual.get("ocr_text"),
                 "relevance_score": best_visual.get("relevance_score")
             }
+
+        # ---------------------------------------------------------------------
+        # Build strict timestamp‑grounded structured response (per user specifications)
+        # ---------------------------------------------------------------------
+        # Primary evidence already selected above (primary_evidence / primary_ts)
+        # Construct a unified list of evidence entries with required fields
+        structured_evidence = []
+        # Add transcript sources (if any)
+        for src in source_refs:
+            structured_evidence.append({
+                "evidence_id": src.get("chunk_id"),
+                "evidence_type": "transcript",
+                "start_timestamp": src.get("start_time"),
+                "end_timestamp": src.get("end_time"),
+                "supporting_text": src.get("text"),
+                "frame_reference": None
+            })
+        # Add visual evidence (if present)
+        if visual_result:
+            structured_evidence.append({
+                "evidence_id": visual_result.get("frame_id"),
+                "evidence_type": "visual",
+                "start_timestamp": visual_result.get("timestamp"),
+                "end_timestamp": visual_result.get("timestamp"),
+                "supporting_text": visual_result.get("visual_description"),
+                "frame_reference": visual_result.get("frame_id")
+            })
 
         return {
             "answer": answer,
@@ -385,6 +420,7 @@ class RAGService:
             "timestamp": primary_ts,
             "video_title": video_title,
             "sources": source_refs if found else [],
+            "structured_evidence": structured_evidence,
             "found_in_lecture": found,
             "conversation_id": saved_conv_id,
             "message_id": saved_msg_id,

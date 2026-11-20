@@ -66,6 +66,12 @@ def migrate_db_columns():
             existing_video_cols = {row[1] for row in video_result}
             if "source_url" not in existing_video_cols:
                 conn.execute(text("ALTER TABLE videos ADD COLUMN source_url VARCHAR(500)"))
+            if "owner_user_id" not in existing_video_cols:
+                conn.execute(text("ALTER TABLE videos ADD COLUMN owner_user_id INTEGER REFERENCES users(id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_videos_owner_user_id ON videos (owner_user_id)"))
+                # Retroactively assign existing videos with NULL owner_user_id to the first user (User ID 1)
+                # so existing uploaded data is preserved and not orphaned
+                conn.execute(text("UPDATE videos SET owner_user_id = 1 WHERE owner_user_id IS NULL"))
 
             # 4. Migrate transcripts table
             transcript_result = conn.execute(text("PRAGMA table_info(transcripts)")).fetchall()
@@ -78,6 +84,27 @@ def migrate_db_columns():
             existing_user_cols = {row[1] for row in user_result}
             if "preferences" not in existing_user_cols and "id" in existing_user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN preferences TEXT"))
+
+            # 6. Migrate video_frames table (add ocr_text column if missing)
+            frames_result = conn.execute(text("PRAGMA table_info(video_frames)")).fetchall()
+            existing_frames_cols = {row[1] for row in frames_result}
+            if "ocr_text" not in existing_frames_cols:
+                conn.execute(text("ALTER TABLE video_frames ADD COLUMN ocr_text TEXT"))
+
+            # 7. Migrate conversations table (add user_id column if missing)
+            conv_result = conn.execute(text("PRAGMA table_info(conversations)")).fetchall()
+            existing_conv_cols = {row[1] for row in conv_result}
+            if "user_id" not in existing_conv_cols:
+                conn.execute(text("ALTER TABLE conversations ADD COLUMN user_id INTEGER REFERENCES users(id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_user_id ON conversations (user_id)"))
+                # Backfill existing conversations with the owner_user_id of their parent video
+                conn.execute(text("""
+                    UPDATE conversations 
+                    SET user_id = (SELECT owner_user_id FROM videos WHERE videos.id = conversations.video_id)
+                    WHERE user_id IS NULL AND video_id IS NOT NULL
+                """))
+                # If any still NULL, set to 1
+                conn.execute(text("UPDATE conversations SET user_id = 1 WHERE user_id IS NULL"))
 
             conn.commit()
     except Exception:

@@ -43,8 +43,16 @@ dist/
 # Database & Uploads
 *.db
 *.sqlite3
+*.db-shm
+*.db-wal
 backend/data/uploads/*
 !backend/data/uploads/.gitkeep
+
+# Extracted video frames
+backend/data/frames/
+
+# Tesseract trained model data (download separately via requirements.txt instructions)
+backend/data/tessdata/*.traineddata
 
 # IDEs & OS
 .vscode/
@@ -61,3 +69,21 @@ venv/
 .venv/
 __pycache__/
 *.pyc
+# SQLite database temporary files
+*.db-shm
+*.db-wal
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Environment files
+.env
+.env.*
+
+# Virtual environments
+venv/
+.venv/
+
+# Node modules
+node_modules/

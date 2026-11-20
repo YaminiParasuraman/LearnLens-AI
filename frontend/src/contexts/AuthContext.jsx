@@ -40,6 +40,10 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
+    // Clear any potential cached user items from storage
+    try {
+      sessionStorage.clear();
+    } catch {}
     setUser(null);
   }, []);
 

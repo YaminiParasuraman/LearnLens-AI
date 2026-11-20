@@ -15,11 +15,15 @@ class User(Base):
     preferences = Column(Text, nullable=True)  # JSON-serialized user preferences dictionary
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    videos = relationship("Video", back_populates="owner", cascade="all, delete-orphan")
+    conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
+
 
 class Video(Base):
     __tablename__ = "videos"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     title = Column(String(255), nullable=False)
     filename = Column(String(255), nullable=False)
     file_path = Column(String(500), nullable=False)
@@ -32,6 +36,7 @@ class Video(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Relationships
+    owner = relationship("User", back_populates="videos")
     transcripts = relationship("Transcript", back_populates="video", cascade="all, delete-orphan")
     conversations = relationship("Conversation", back_populates="video", cascade="all, delete-orphan")
     notes = relationship("StudyNote", back_populates="video", cascade="all, delete-orphan")
@@ -60,10 +65,12 @@ class Conversation(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     video_id = Column(Integer, ForeignKey("videos.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     title = Column(String(255), nullable=False, default="Lecture Discussion")
     created_at = Column(DateTime, default=datetime.utcnow)
 
     video = relationship("Video", back_populates="conversations")
+    user = relationship("User", back_populates="conversations")
     messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
 
 
@@ -128,6 +135,7 @@ class VideoFrame(Base):
     timestamp_formatted = Column(String(20), nullable=False)  # "00:00", "00:30"...
     filename = Column(String(255), nullable=False)
     file_path = Column(String(500), nullable=False)
+    ocr_text = Column(Text, nullable=True)  # Extracted text from slides/diagrams/code via Tesseract OCR
     visual_description = Column(Text, nullable=True)  # AI-generated description of slide/diagram
     embedding = Column(Text, nullable=True)  # JSON-serialized embedding vector for visual retrieval
     created_at = Column(DateTime, default=datetime.utcnow)

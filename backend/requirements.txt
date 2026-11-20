@@ -14,5 +14,13 @@ google-genai>=0.1.1
 passlib[bcrypt]>=1.7.4
 python-jose[cryptography]>=3.3.0
 
+# OCR — tesserocr ships with bundled Tesseract 5 DLLs on Windows (no system install needed).
+# After pip install, download the lightweight fast tessdata:
+#   mkdir backend\data\tessdata
+#   curl -L https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata \
+#        -o backend\data\tessdata\eng.traineddata
+tesserocr>=2.13.0
+Pillow>=10.0.0
+
 # Testing
 httpx>=0.27.0

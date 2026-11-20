@@ -13,6 +13,7 @@ from app.models.models import Video, Transcript, VideoFrame, StudyNote, Quiz
 from app.utils.ffmpeg import extract_audio, extract_frames, get_video_duration, format_seconds
 from app.services.transcription_service import transcription_service
 from app.services.rag_service import rag_service
+from app.services.ocr_service import ocr_service
 from app.services.youtube_service import (
     extract_youtube_video_id,
     fetch_youtube_metadata,
@@ -69,7 +70,7 @@ class VideoProcessorService:
     def __init__(self):
         self._lock = threading.Lock()
 
-    def process_video_task(self, video_id: int):
+    def process_video_task(self, video_id: int, frame_interval: int = 10):
         """
         Synchronous background task handler.
         Uses threading.Lock so only ONE video is processed at a time.
@@ -77,9 +78,9 @@ class VideoProcessorService:
         functions in a threadpool — this works correctly with TestClient too.
         """
         with self._lock:
-            self._process_video(video_id)
+            self._process_video(video_id, frame_interval=frame_interval)
 
-    def _process_video(self, video_id: int):
+    def _process_video(self, video_id: int, frame_interval: int = 10):
         db = SessionLocal()
         temp_dir = None
         try:
@@ -162,16 +163,22 @@ class VideoProcessorService:
                 db.commit()
                 logger.info(f"Saved {len(segments)} YouTube transcript segments for video {video_id}")
 
-                # 4. Extract 30-second frames from YouTube video if legally downloadable
-                frames_dir = settings.frames_path / str(video_id)
+                # 4. Extract frames from YouTube video if legitimately accessible
+                interval = max(1, frame_interval if frame_interval else 10)
+                # Store frames in user-isolated folder if owner exists, else fallback to video_id
+                user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
+                frames_dir = settings.frames_path / user_id_folder / str(video_id)
                 frames_dir.mkdir(parents=True, exist_ok=True)
                 for old_frame in frames_dir.glob("frame_*.jpg"):
-                    old_frame.unlink()
+                    try:
+                        old_frame.unlink()
+                    except Exception:
+                        pass
                 db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete()
                 db.commit()
 
                 try:
-                    logger.info(f"Extracting frames for YouTube video {video_id}...")
+                    logger.info(f"Extracting frames for YouTube video {video_id} (interval={interval}s)...")
                     yt_temp_dir = tempfile.mkdtemp(prefix=f"rag_yt_frames_{video_id}_")
                     yt_video_template = os.path.join(yt_temp_dir, "video.%(ext)s")
                     download_video_ok = download_youtube_video(video.source_url or video.file_path, yt_video_template)
@@ -182,7 +189,7 @@ class VideoProcessorService:
                             frames_meta = extract_frames(
                                 video_path=yt_video_file,
                                 output_dir=frames_dir,
-                                interval_seconds=30,
+                                interval_seconds=interval,
                                 max_width=640
                             )
                             for f in frames_meta:
@@ -197,16 +204,41 @@ class VideoProcessorService:
                                 db.add(frame_record)
                             db.commit()
                             logger.info(f"Saved {len(frames_meta)} extracted frames for YouTube video {video_id}")
+
+                            # 4b. Perform lightweight Tesseract OCR on extracted frames
+                            if ocr_service.is_available:
+                                logger.info(f"Running Tesseract OCR on {len(frames_meta)} frames for YouTube video {video_id}...")
+                                saved_frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
+                                previous_ocr_text = None
+                                ocr_detected_count = 0
+                                for frame_rec in saved_frames:
+                                    f_path = Path(frame_rec.file_path)
+                                    extracted_text = ocr_service.extract_text_from_frame(f_path)
+                                    # Filter duplicate consecutive frame text to keep OCR clean
+                                    if extracted_text and extracted_text == previous_ocr_text:
+                                        frame_rec.ocr_text = None
+                                    else:
+                                        frame_rec.ocr_text = extracted_text
+                                        if extracted_text:
+                                            previous_ocr_text = extracted_text
+                                            ocr_detected_count += 1
+                                db.commit()
+                                logger.info(f"Tesseract OCR completed for video {video_id}: text detected on {ocr_detected_count} frames.")
                     # Clean up downloaded temporary video
                     shutil.rmtree(yt_temp_dir, ignore_errors=True)
                 except Exception as frame_err:
                     logger.warning(f"Could not extract visual frames for YouTube video {video_id}: {frame_err}")
 
-                # Index RAG chunks
+                # Index RAG chunks (transcripts and frames)
                 try:
                     rag_service.index_video_transcripts(video_id, db)
                 except Exception as rag_err:
                     logger.warning(f"Failed to auto-index RAG chunks for YouTube video {video_id}: {rag_err}")
+
+                try:
+                    rag_service.index_video_frames(video_id, db)
+                except Exception as frame_rag_err:
+                    logger.warning(f"Failed to auto-index visual frames for YouTube video {video_id}: {frame_rag_err}")
 
                 # Mark Completed
                 video.status = "Completed"
@@ -233,7 +265,8 @@ class VideoProcessorService:
             logger.info(f"Audio extracted for video {video_id}")
 
             # 3. Extract 1 frame every 30 seconds, resized to max 640px width (Requirement 5 & 6)
-            frames_dir = settings.frames_path / str(video_id)
+            user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
+            frames_dir = settings.frames_path / user_id_folder / str(video_id)
             frames_dir.mkdir(parents=True, exist_ok=True)
 
             # Clear old frames if any
@@ -260,6 +293,26 @@ class VideoProcessorService:
                     file_path=f["file_path"]
                 )
                 db.add(frame_record)
+            db.commit()
+
+            # 4b. Perform lightweight Tesseract OCR on extracted frames
+            if ocr_service.is_available:
+                logger.info(f"Running Tesseract OCR on {len(frames_meta)} uploaded frames for video {video_id}...")
+                saved_frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
+                previous_ocr_text = None
+                ocr_detected_count = 0
+                for frame_rec in saved_frames:
+                    f_path = Path(frame_rec.file_path)
+                    extracted_text = ocr_service.extract_text_from_frame(f_path)
+                    if extracted_text and extracted_text == previous_ocr_text:
+                        frame_rec.ocr_text = None
+                    else:
+                        frame_rec.ocr_text = extracted_text
+                        if extracted_text:
+                            previous_ocr_text = extracted_text
+                            ocr_detected_count += 1
+                db.commit()
+                logger.info(f"Tesseract OCR completed for uploaded video {video_id}: text detected on {ocr_detected_count} frames.")
 
             # 5. Cloud Speech-to-Text Transcription (Requirements 1-7)
             existing_transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).all()

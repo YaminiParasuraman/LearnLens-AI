@@ -65,31 +65,6 @@ export default function EvidenceCard({ evidence, onSeek }) {
             <span>Timestamp: {evidence.timeRange}</span>
           </div>
 
-          {/* Transcript Evidence */}
-          {evidence.summary && (
-            <div className="space-y-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex items-center gap-1">
-                <FileText className="w-3 h-3 text-indigo-400" />
-                Transcript Evidence
-              </span>
-              <p className="text-xs text-slate-200 leading-relaxed italic bg-slate-900/60 p-2.5 rounded-lg border border-slate-800/80">
-                "{evidence.summary}"
-              </p>
-            </div>
-          )}
-
-          {/* Visual Slide Explanation (Requirement 8) */}
-          {hasVisual && evidence.visualEvidence?.description && (
-            <div className="space-y-1">
-              <span className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold flex items-center gap-1">
-                <ImageIcon className="w-3 h-3 text-emerald-400" />
-                Visual Slide Content
-              </span>
-              <p className="text-xs text-slate-300 leading-relaxed bg-slate-900/40 p-2.5 rounded-lg border border-slate-800/60">
-                {evidence.visualEvidence.description}
-              </p>
-            </div>
-          )}
 
           {/* View in Video Button (Requirement 8 & 9) */}
           <div className="pt-1">

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Youtube,
   Link2,
@@ -6,16 +6,39 @@ import {
   AlertCircle,
   Loader2,
   Play,
-  Film
+  Film,
+  Clock,
+  Sliders,
+  Image as ImageIcon,
+  FileText
 } from 'lucide-react';
-import { addYouTubeVideo } from '../services/api';
+import { addYouTubeVideo, fetchVideoStatus } from '../services/api';
 
 export default function YouTubePage({ onVideoAdded }) {
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
+  const [interval, setInterval] = useState(10);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
+  const [processingStatus, setProcessingStatus] = useState(null);
+
+  useEffect(() => {
+    let timer;
+    if (result?.video?.id && (processingStatus?.status === 'Uploaded' || processingStatus?.status === 'Processing')) {
+      timer = setInterval(async () => {
+        try {
+          const statusData = await fetchVideoStatus(result.video.id);
+          setProcessingStatus(statusData);
+        } catch (e) {
+          console.error("Status poll failed:", e);
+        }
+      }, 2500);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [result, processingStatus?.status]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -27,16 +50,22 @@ export default function YouTubePage({ onVideoAdded }) {
     setSubmitting(true);
     setError(null);
     setResult(null);
+    setProcessingStatus(null);
 
     try {
       const video = await addYouTubeVideo({
         url: url.trim(),
-        title: title.trim() || undefined
+        title: title.trim() || undefined,
+        frame_interval: Number(interval) || 10
       });
       setResult({
         success: true,
         message: `"${video.title}" registered successfully!`,
         video
+      });
+      setProcessingStatus({
+        status: video.status,
+        frames_extracted: 0
       });
       setUrl('');
       setTitle('');
@@ -59,7 +88,7 @@ export default function YouTubePage({ onVideoAdded }) {
           Add YouTube Lecture
         </h2>
         <p className="text-xs text-slate-400 mt-1">
-          Paste a YouTube or educational video link to index and explore with AI.
+          Paste a YouTube video link to extract transcripts and 10s visual frames for Multimodal RAG.
         </p>
       </div>
 
@@ -84,18 +113,37 @@ export default function YouTubePage({ onVideoAdded }) {
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5 text-purple-400" />
-              Custom Lecture Title <span className="text-slate-500 font-normal">(Optional)</span>
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Python Functions and Data Structures Lecture"
-              className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition placeholder-slate-500"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-purple-400" />
+                Custom Lecture Title <span className="text-slate-500 font-normal">(Optional)</span>
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Intro to Machine Learning"
+                className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition placeholder-slate-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+                Frame Extraction Interval
+              </label>
+              <select
+                value={interval}
+                onChange={(e) => setInterval(Number(e.target.value))}
+                className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition"
+              >
+                <option value={5}>Every 5 seconds (High detail)</option>
+                <option value={10}>Every 10 seconds (Default / Recommended)</option>
+                <option value={20}>Every 20 seconds (Balanced)</option>
+                <option value={30}>Every 30 seconds (Compact)</option>
+              </select>
+            </div>
           </div>
 
           <button
@@ -111,7 +159,7 @@ export default function YouTubePage({ onVideoAdded }) {
             ) : (
               <>
                 <Play className="w-4 h-4 fill-current" />
-                Add YouTube Video
+                Extract Frames & Process Video
               </>
             )}
           </button>
@@ -125,15 +173,49 @@ export default function YouTubePage({ onVideoAdded }) {
           </div>
         )}
 
-        {/* Success Alert */}
+        {/* Success & Live Extraction Progress Alert */}
         {result?.success && (
-          <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-2">
+          <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
               <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>{result.message}</span>
             </div>
+
+            {/* Extraction Status Badge & Counter */}
+            <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-emerald-500/20 text-xs">
+              <div className="flex items-center gap-1.5 text-slate-300">
+                <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Status:</span>
+                <span className={`font-semibold px-2 py-0.5 rounded-full text-[11px] ${
+                  processingStatus?.status === 'Completed'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : processingStatus?.status === 'Failed'
+                    ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                    : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 animate-pulse'
+                }`}>
+                  {processingStatus?.status || result.video.status}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-slate-300">
+                <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Frames extracted:</span>
+                <span className="font-semibold text-white">
+                  {processingStatus?.frames_extracted ?? 0}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-slate-300">
+                <FileText className="w-3.5 h-3.5 text-amber-400" />
+                <span>OCR Text Frames:</span>
+                <span className="font-semibold text-white">
+                  {processingStatus?.ocr_frames_detected ?? 0}
+                </span>
+              </div>
+            </div>
+
             <p className="text-[11px] text-slate-400">
-              You can now view this lecture in the Dashboard video selector and generate study notes or quizzes!
+              Visual frames and transcript evidence will be available in the Dashboard and RAG chat.
             </p>
           </div>
         )}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   MessageSquare,
   Sparkles,
@@ -10,20 +10,100 @@ import {
   FileText
 } from 'lucide-react';
 import EvidenceCard from './EvidenceCard';
-import { sendChatMessage } from '../../services/api';
+import { sendChatMessage, fetchConversations } from '../../services/api';
+
+const DEFAULT_WELCOME_MESSAGE = {
+  id: 'welcome',
+  sender: 'assistant',
+  text: 'Hello! I am your RAG Learning Assistant. Ask me any question about this lecture, and I will find the exact evidence from the transcript.',
+  foundInLecture: true
+};
 
 export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessageSent }) {
-  const [messages, setMessages] = useState([
-    {
-      id: 1,
-      sender: 'assistant',
-      text: 'Hello! I am your RAG Learning Assistant. Ask me any question about this lecture, and I will find the exact evidence from the transcript.',
-      foundInLecture: true
-    }
-  ]);
+  const [messages, setMessages] = useState([DEFAULT_WELCOME_MESSAGE]);
   const [inputPrompt, setInputPrompt] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [conversationId, setConversationId] = useState(null);
+  const messageEndRef = useRef(null);
+
+  // Auto-scroll message list when messages change or while loading
+  const scrollToBottom = () => {
+    messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, isLoading]);
+
+  // Load previous conversation history for this video on mount or when videoId changes
+  useEffect(() => {
+    let isCancelled = false;
+
+    async function loadHistory() {
+      setIsHistoryLoading(true);
+      try {
+        const convs = await fetchConversations(videoId ? Number(videoId) : null);
+        if (isCancelled) return;
+
+        if (convs && convs.length > 0) {
+          // Sort conversations descending by id to get the latest active session
+          const sortedConvs = [...convs].sort((a, b) => b.id - a.id);
+          const activeConv = sortedConvs[0];
+
+          if (activeConv && activeConv.messages && activeConv.messages.length > 0) {
+            setConversationId(activeConv.id);
+
+            // Reconstruct messages array from persistent database records in chronological order
+            const sortedMsgs = [...activeConv.messages].sort((a, b) => a.id - b.id);
+            const loaded = sortedMsgs.map((m) => {
+              if (m.sender === 'user') {
+                return {
+                  id: m.id,
+                  sender: 'user',
+                  text: m.text
+                };
+              }
+
+              // Assistant message
+              return {
+                id: m.id,
+                sender: 'assistant',
+                text: m.text,
+                foundInLecture: true,
+                evidence: m.evidence_timestamp ? {
+                  segmentId: '1',
+                  timeRange: m.evidence_timestamp,
+                  startTime: 0,
+                  summary: m.evidence_text || ''
+                } : null
+              };
+            });
+
+            setMessages([DEFAULT_WELCOME_MESSAGE, ...loaded]);
+            return;
+          }
+        }
+
+        // If no conversations found, reset to initial welcome message
+        setConversationId(null);
+        setMessages([DEFAULT_WELCOME_MESSAGE]);
+      } catch (err) {
+        console.error('Failed to load chat history:', err);
+        // Do not erase existing messages on network glitch
+      } finally {
+        if (!isCancelled) {
+          setIsHistoryLoading(false);
+        }
+      }
+    }
+
+    loadHistory();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [videoId]);
 
   const handleResetChat = () => {
     setConversationId(null);
@@ -31,7 +111,7 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
       {
         id: Date.now(),
         sender: 'assistant',
-        text: 'Chat history reset. Ask me anything about the lecture!',
+        text: 'New chat session started. Ask me anything about this lecture!',
         foundInLecture: true
       }
     ]);
@@ -88,6 +168,7 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
             timestamp: response.visual_evidence.timestamp_formatted,
             startTime: response.visual_evidence.timestamp,
             description: response.visual_evidence.visual_description,
+            ocrText: response.visual_evidence.ocr_text,
             relevanceScore: response.visual_evidence.relevance_score
           } : null
         } : null,
@@ -143,6 +224,14 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
 
         {/* Message Thread */}
         <div className="mt-4 space-y-4 max-h-[440px] overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800">
+          {/* History loading spinner */}
+          {isHistoryLoading && (
+            <div className="flex items-center justify-center py-6 text-xs text-indigo-400 gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Restoring previous lecture conversation...</span>
+            </div>
+          )}
+
           {messages.map((msg) => {
             if (msg.sender === 'user') {
               return (
@@ -241,6 +330,9 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
               <span>Searching lecture transcript and generating grounded explanation...</span>
             </div>
           )}
+
+          {/* Dummy element for smooth auto-scroll to bottom */}
+          <div ref={messageEndRef} />
         </div>
       </div>
 

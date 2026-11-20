@@ -218,13 +218,19 @@ def clear_user_history(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Clear conversation history messages."""
-    from app.models.models import Conversation, Message
+    """Clear conversation history messages strictly for the authenticated user."""
+    from app.models.models import Conversation, Message, Video
     try:
-        # Delete conversations and messages safely
-        db.query(Message).delete()
-        db.query(Conversation).delete()
-        db.commit()
+        # Find all conversations belonging to the current user
+        user_convs = db.query(Conversation).join(Video, Conversation.video_id == Video.id).filter(
+            (Conversation.user_id == current_user.id) |
+            (Conversation.user_id.is_(None) & (Video.owner_user_id == current_user.id))
+        ).all()
+        conv_ids = [c.id for c in user_convs]
+        if conv_ids:
+            db.query(Message).filter(Message.conversation_id.in_(conv_ids)).delete(synchronize_session=False)
+            db.query(Conversation).filter(Conversation.id.in_(conv_ids)).delete(synchronize_session=False)
+            db.commit()
         return {"message": "Conversation history cleared successfully."}
     except Exception as e:
         db.rollback()

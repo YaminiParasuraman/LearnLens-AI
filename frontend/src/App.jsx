@@ -55,19 +55,19 @@ export default function App() {
   const renderPage = () => {
     switch (activeTab) {
       case 'dashboard':
-        return <Dashboard key={refreshKey} onNavigate={setActiveTab} />;
+        return <Dashboard key={`${user?.id}-${refreshKey}`} onNavigate={setActiveTab} />;
       case 'upload':
-        return <UploadPage onUploadComplete={handleUploadComplete} />;
+        return <UploadPage key={user?.id} onUploadComplete={handleUploadComplete} />;
       case 'youtube':
-        return <YouTubePage onVideoAdded={handleUploadComplete} />;
+        return <YouTubePage key={user?.id} onVideoAdded={handleUploadComplete} />;
       case 'notes':
-        return <StudyNotesPage onSelectTab={setActiveTab} />;
+        return <StudyNotesPage key={user?.id} onSelectTab={setActiveTab} />;
       case 'quiz':
-        return <QuizPage onSelectTab={setActiveTab} />;
+        return <QuizPage key={user?.id} onSelectTab={setActiveTab} />;
       case 'history':
-        return <HistoryPage onSelectTab={setActiveTab} />;
+        return <HistoryPage key={user?.id} onSelectTab={setActiveTab} />;
       case 'settings':
-        return <SettingsPage onSelectTab={setActiveTab} />;
+        return <SettingsPage key={user?.id} onSelectTab={setActiveTab} />;
       default:
         return (
           <div className="p-10 text-center text-slate-400">

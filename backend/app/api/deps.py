@@ -1,5 +1,5 @@
 from typing import Generator, Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
@@ -21,14 +21,17 @@ def get_db() -> Generator:
 
 def get_current_user(
     token: Optional[str] = Depends(oauth2_scheme),
+    auth_token: Optional[str] = Query(None, alias="token"),
     db: Session = Depends(get_db)
 ):
     """
-    FastAPI dependency that extracts and validates the JWT Bearer token,
+    FastAPI dependency that extracts and validates the JWT Bearer token (from Header or Query param),
     then returns the authenticated User object.
+    Supports ?token=... for HTML5 video and image tags where custom headers cannot be set.
     Raises 401 if token is missing, invalid, or user not found.
     """
-    if not token:
+    actual_token = token or auth_token
+    if not actual_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
@@ -36,7 +39,7 @@ def get_current_user(
         )
 
     from app.core.security import decode_access_token
-    payload = decode_access_token(token)
+    payload = decode_access_token(actual_token)
     if not payload:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -64,17 +67,19 @@ def get_current_user(
 
 def get_current_user_optional(
     token: Optional[str] = Depends(oauth2_scheme),
+    auth_token: Optional[str] = Query(None, alias="token"),
     db: Session = Depends(get_db)
 ):
     """
     Optional auth dependency: returns User if token is valid, None otherwise.
     Use for endpoints that work with or without authentication.
     """
-    if not token:
+    actual_token = token or auth_token
+    if not actual_token:
         return None
     try:
         from app.core.security import decode_access_token
-        payload = decode_access_token(token)
+        payload = decode_access_token(actual_token)
         if not payload:
             return None
         user_id = payload.get("sub")

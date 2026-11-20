@@ -1,6 +1,11 @@
 // API service for communicating with the FastAPI backend
 const API_BASE = '/api';
 
+function getAuthHeader() {
+  const token = localStorage.getItem('learnlens_token');
+  return token ? { 'Authorization': `Bearer ${token}` } : {};
+}
+
 // ─── Authentication ──────────────────────────────────────
 
 export async function loginUser({ email, password }) {
@@ -113,26 +118,55 @@ export async function clearUserChatHistory() {
 // ─── Videos ─────────────────────────────────────────────
 
 export async function fetchVideos() {
-  const res = await fetch(`${API_BASE}/videos`);
+  const res = await fetch(`${API_BASE}/videos`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch videos');
   return res.json();
 }
 
 export async function fetchVideoDetail(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch video details');
   return res.json();
 }
 
+export async function deleteVideo(videoId) {
+  const res = await fetch(`${API_BASE}/videos/${videoId}`, {
+    method: 'DELETE',
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) throw new Error('Failed to delete video');
+  return res.json();
+}
+
 export async function fetchVideoStatus(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/status`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/status`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch video status');
   return res.json();
 }
 
 export async function fetchVideoFrames(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/frames`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/frames`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch frames');
+  return res.json();
+}
+
+export async function runOcrOnFrames(videoId) {
+  const res = await fetch(`${API_BASE}/videos/${videoId}/frames/ocr`, {
+    method: 'POST',
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'OCR processing failed' }));
+    throw new Error(err.detail || 'OCR processing failed');
+  }
   return res.json();
 }
 
@@ -143,6 +177,10 @@ export async function uploadVideo(file, onProgress) {
     formData.append('file', file);
 
     xhr.open('POST', `${API_BASE}/videos/upload`);
+    const token = localStorage.getItem('learnlens_token');
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
 
     xhr.upload.addEventListener('progress', (e) => {
       if (e.lengthComputable && onProgress) {
@@ -168,13 +206,14 @@ export async function uploadVideo(file, onProgress) {
   });
 }
 
-export async function addYouTubeVideo({ url, title }) {
+export async function addYouTubeVideo({ url, title, frame_interval }) {
   const res = await fetch(`${API_BASE}/videos/youtube`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      ...getAuthHeader()
     },
-    body: JSON.stringify({ url, title })
+    body: JSON.stringify({ url, title, frame_interval: frame_interval || 10 })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to add YouTube video' }));
@@ -187,20 +226,25 @@ export async function addYouTubeVideo({ url, title }) {
 
 export async function fetchNotes(videoId) {
   const url = videoId ? `${API_BASE}/notes?video_id=${videoId}` : `${API_BASE}/notes`;
-  const res = await fetch(url);
+  const res = await fetch(url, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch notes');
   return res.json();
 }
 
 export async function fetchVideoNotes(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/notes`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/notes`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch video notes');
   return res.json();
 }
 
 export async function generateNotes(videoId) {
   const res = await fetch(`${API_BASE}/videos/${videoId}/notes/generate`, {
-    method: 'POST'
+    method: 'POST',
+    headers: { ...getAuthHeader() }
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to generate study notes' }));
@@ -210,11 +254,16 @@ export async function generateNotes(videoId) {
 }
 
 export function getNotesDownloadUrl(videoId) {
-  return `${API_BASE}/videos/${videoId}/notes/download`;
+  const token = localStorage.getItem('learnlens_token');
+  return token
+    ? `${API_BASE}/videos/${videoId}/notes/download?token=${encodeURIComponent(token)}`
+    : `${API_BASE}/videos/${videoId}/notes/download`;
 }
 
 export async function downloadNotes(videoId, filename = 'Study_Notes.md') {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/notes/download`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/notes/download`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to download notes');
   const blob = await res.blob();
   const url = window.URL.createObjectURL(blob);
@@ -231,20 +280,25 @@ export async function fetchConversations(videoId) {
   const url = videoId
     ? `${API_BASE}/conversations?video_id=${videoId}`
     : `${API_BASE}/conversations`;
-  const res = await fetch(url);
+  const res = await fetch(url, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch conversations');
   return res.json();
 }
 
 export async function fetchConversationDetail(conversationId) {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}`);
+  const res = await fetch(`${API_BASE}/conversations/${conversationId}`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch conversation detail');
   return res.json();
 }
 
 export async function deleteConversation(conversationId) {
   const res = await fetch(`${API_BASE}/conversations/${conversationId}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: { ...getAuthHeader() }
   });
   if (!res.ok) throw new Error('Failed to delete conversation');
   return res.json();
@@ -252,20 +306,25 @@ export async function deleteConversation(conversationId) {
 
 export async function fetchQuizzes(videoId) {
   const url = videoId ? `${API_BASE}/quizzes?video_id=${videoId}` : `${API_BASE}/quizzes`;
-  const res = await fetch(url);
+  const res = await fetch(url, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch quizzes');
   return res.json();
 }
 
 export async function fetchVideoQuizzes(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/quizzes`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/quizzes`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch video quizzes');
   return res.json();
 }
 
 export async function generateQuizzes(videoId, numQuestions = 4) {
   const res = await fetch(`${API_BASE}/videos/${videoId}/quizzes/generate?num_questions=${numQuestions}`, {
-    method: 'POST'
+    method: 'POST',
+    headers: { ...getAuthHeader() }
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to generate quiz' }));
@@ -278,7 +337,8 @@ export async function submitQuizAnswers(videoId, answers) {
   const res = await fetch(`${API_BASE}/videos/${videoId}/quizzes/submit`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      ...getAuthHeader()
     },
     body: JSON.stringify({ answers })
   });
@@ -295,7 +355,8 @@ export async function sendChatMessage({ video_id, question, top_k = 3, conversat
   const res = await fetch(`${API_BASE}/chat`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      ...getAuthHeader()
     },
     body: JSON.stringify({
       video_id,
@@ -312,7 +373,9 @@ export async function sendChatMessage({ video_id, question, top_k = 3, conversat
 }
 
 export async function fetchVideoChunks(videoId) {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/chunks`);
+  const res = await fetch(`${API_BASE}/videos/${videoId}/chunks`, {
+    headers: { ...getAuthHeader() }
+  });
   if (!res.ok) throw new Error('Failed to fetch video chunks');
   return res.json();
 }
@@ -320,9 +383,15 @@ export async function fetchVideoChunks(videoId) {
 // ─── URL Helpers ────────────────────────────────────────
 
 export function getVideoStreamUrl(videoId) {
-  return `${API_BASE}/videos/${videoId}/stream`;
+  const token = localStorage.getItem('learnlens_token');
+  return token
+    ? `${API_BASE}/videos/${videoId}/stream?token=${encodeURIComponent(token)}`
+    : `${API_BASE}/videos/${videoId}/stream`;
 }
 
 export function getFrameImageUrl(videoId, frameId) {
-  return `${API_BASE}/videos/${videoId}/frames/${frameId}/image`;
+  const token = localStorage.getItem('learnlens_token');
+  return token
+    ? `${API_BASE}/videos/${videoId}/frames/${frameId}/image?token=${encodeURIComponent(token)}`
+    : `${API_BASE}/videos/${videoId}/frames/${frameId}/image`;
 }

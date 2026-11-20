@@ -88,11 +88,11 @@ def extract_audio(video_path: Path, output_audio_path: Path) -> bool:
 def extract_frames(
     video_path: Path,
     output_dir: Path,
-    interval_seconds: int = 30,
+    interval_seconds: int = 10,
     max_width: int = 640
 ) -> List[Dict[str, Any]]:
     """
-    Extracts one video frame every `interval_seconds` (default: 30s).
+    Extracts one video frame every `interval_seconds` (default: 10s).
     Resizes each frame to a maximum width of `max_width` (640px) while preserving aspect ratio.
     Saves frame files to disk and returns a list of frame metadata with timestamps.
     """
@@ -102,7 +102,7 @@ def extract_frames(
     # Frame extraction pattern
     frame_pattern = output_dir / "frame_%04d.jpg"
     
-    # Filter: fps=1/30, scale to min(max_width, input_width) keeping aspect ratio and even height
+    # Filter: fps=1/interval_seconds, scale to min(max_width, input_width) keeping aspect ratio and even height
     vf_filter = f"fps=1/{interval_seconds},scale='min({max_width},iw)':-2"
 
     cmd = [

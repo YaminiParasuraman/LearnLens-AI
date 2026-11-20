@@ -178,7 +178,7 @@ def download_youtube_video(url: str, output_path: str) -> bool:
     and lightweight on RAM and disk.
     """
     ydl_opts = {
-        'format': 'worstvideo[ext=mp4]/worstvideo/worst',
+        'format': 'bestvideo[height<=360][ext=mp4]/bestvideo[height<=360]/worstvideo[ext=mp4]/worstvideo/worst',
         'outtmpl': output_path,
         'quiet': True,
         'no_warnings': True,
@@ -193,4 +193,8 @@ def download_youtube_video(url: str, output_path: str) -> bool:
         logger.warning(f"yt-dlp video download failed for {url}: {err_msg}")
         if "Private video" in err_msg or "login" in err_msg.lower():
             raise ValueError("Video download unavailable: Video is private or login-restricted.")
+        if "Video unavailable" in err_msg:
+            raise ValueError("Video is unavailable or has been removed.")
+        if "DRM" in err_msg:
+            raise ValueError("Video is DRM-protected and cannot be accessed.")
         return False

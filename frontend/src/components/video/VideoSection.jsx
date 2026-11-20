@@ -13,6 +13,7 @@ import {
   Youtube
 } from 'lucide-react';
 import LectureFrameMock from './LectureFrameMock';
+import VisualFramesGallery from './VisualFramesGallery';
 import { fetchVideos, fetchVideoDetail, getVideoStreamUrl } from '../../services/api';
 
 function getYouTubeEmbedUrl(url, seekSeconds = null) {
@@ -291,8 +292,8 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
         )}
       </div>
 
-      {/* Tab Content: Clickable Transcripts with Player Seeking */}
-      <div className="p-4 flex-1 max-h-56 overflow-y-auto space-y-2 scrollbar-thin scrollbar-thumb-slate-800">
+      {/* Tab Content: Clickable Transcripts or Visual Frames Gallery */}
+      <div className="p-4 flex-1 max-h-96 overflow-y-auto space-y-2 scrollbar-thin scrollbar-thumb-slate-800">
         {activeTab === 'transcript' ? (
           filteredTranscripts.length > 0 ? (
             filteredTranscripts.map((item, idx) => {
@@ -354,71 +355,14 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                 : 'Transcripts will appear automatically after video processing completes.'}
             </p>
           )
-        ) : selectedVideo?.status === 'Processing' || selectedVideo?.status === 'Uploaded' ? (
-          <div className="flex flex-col items-center justify-center py-10 gap-2 text-slate-400">
-            <Loader2 className="w-5 h-5 text-indigo-400 animate-spin" />
-            <p className="text-xs">Extracting lecture video frames (1 every 30s)...</p>
-          </div>
-        ) : selectedVideo?.status === 'Failed' ? (
-          <div className="flex flex-col items-center justify-center py-8 gap-2 text-red-400 text-center">
-            <AlertCircle className="w-6 h-6" />
-            <p className="text-xs font-semibold">Frame extraction failed</p>
-            <p className="text-[11px] text-slate-400">{selectedVideo.error_message || 'Could not process video frames.'}</p>
-          </div>
-        ) : frames.length > 0 ? (
-          <div className="space-y-2">
-            <div className="text-[11px] text-slate-400 flex items-center justify-between px-1">
-              <span>{frames.length} frames extracted (every 30s)</span>
-              <span className="text-[10px] text-slate-500">Click any frame to jump to timestamp</span>
-            </div>
-            <div className="grid grid-cols-2 gap-3 py-1">
-              {frames.map((frame) => {
-                const isCurrent =
-                  currentPlaybackTime >= frame.timestamp &&
-                  currentPlaybackTime < frame.timestamp + 30;
-                return (
-                  <div
-                    key={frame.id}
-                    onClick={() => handleTimeClick(frame.timestamp_formatted, frame.timestamp)}
-                    className={`group relative border rounded-xl overflow-hidden bg-black/50 p-1.5 cursor-pointer transition shadow-sm ${
-                      isCurrent
-                        ? 'border-indigo-500 ring-2 ring-indigo-500/30'
-                        : 'border-slate-800 hover:border-indigo-500/70 hover:bg-slate-900/60'
-                    }`}
-                  >
-                    <div className="relative aspect-video w-full rounded-lg overflow-hidden bg-slate-900">
-                      <img
-                        src={frame.image_url || `/api/videos/${frame.video_id}/frames/${frame.id}/image`}
-                        alt={`Frame at ${frame.timestamp_formatted}`}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        loading="lazy"
-                        onError={(e) => {
-                          e.target.onerror = null;
-                          e.target.style.display = 'none';
-                        }}
-                      />
-                      <div className="absolute inset-0 bg-black/20 group-hover:bg-transparent transition-colors" />
-                      <div className="absolute top-1.5 right-1.5 bg-black/70 backdrop-blur-sm px-1.5 py-0.5 rounded text-[10px] font-mono text-white flex items-center gap-1 shadow">
-                        <Play className="w-2 h-2 fill-current text-indigo-400" />
-                        <span>{frame.timestamp_formatted}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-300 px-1 mt-1.5">
-                      <div className="flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-indigo-400" />
-                        <span className="font-mono">{frame.timestamp_formatted}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-500 font-mono">Frame #{frame.frame_index}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
         ) : (
-          <p className="text-xs text-slate-500 text-center py-6">
-            {isReady ? 'No visual frames available for this video.' : 'Frames will appear after processing completes.'}
-          </p>
+          <VisualFramesGallery
+            frames={frames}
+            status={selectedVideo?.status || 'Completed'}
+            errorMessage={selectedVideo?.error_message}
+            currentPlaybackTime={currentPlaybackTime}
+            onSeekTimestamp={(sec) => handleTimeClick(formatDuration(sec), sec)}
+          />
         )}
       </div>
     </div>

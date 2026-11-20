@@ -80,6 +80,7 @@ class MessageResponse(BaseModel):
 class ConversationResponse(BaseModel):
     id: int
     video_id: int
+    user_id: Optional[int] = None
     title: str
     created_at: datetime
     messages: List[MessageResponse] = []
@@ -155,6 +156,7 @@ class VideoFrameResponse(BaseModel):
     timestamp_formatted: str
     filename: str
     image_url: Optional[str] = None
+    ocr_text: Optional[str] = None
     visual_description: Optional[str] = None
 
     class Config:
@@ -163,6 +165,7 @@ class VideoFrameResponse(BaseModel):
 
 class VideoResponse(BaseModel):
     id: int
+    owner_user_id: Optional[int] = None
     title: str
     filename: str
     file_size: int
@@ -180,6 +183,7 @@ class VideoResponse(BaseModel):
 class YouTubeVideoRequest(BaseModel):
     url: str
     title: Optional[str] = None
+    frame_interval: Optional[int] = Field(default=10, ge=1, le=120)
 
 
 class VideoDetailResponse(VideoResponse):
@@ -236,6 +240,7 @@ class VisualEvidenceResponse(BaseModel):
     timestamp_formatted: str
     image_url: str
     visual_description: str
+    ocr_text: Optional[str] = None
     relevance_score: Optional[float] = None
 
 
