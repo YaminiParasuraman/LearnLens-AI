@@ -1,9 +1,27 @@
 // API service for communicating with the FastAPI backend
 const API_BASE = '/api';
 
+function isTokenExpired(token) {
+  if (!token || typeof token !== 'string') return true;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+    if (!payload.exp) return false;
+    // Check if token expiration timestamp (in seconds) is in the past
+    return Math.floor(Date.now() / 1000) >= payload.exp;
+  } catch {
+    return true;
+  }
+}
+
 function getAuthHeader() {
   const token = localStorage.getItem('learnlens_token');
-  return token ? { 'Authorization': `Bearer ${token}` } : {};
+  if (!token || isTokenExpired(token)) {
+    localStorage.removeItem('learnlens_token');
+    return {};
+  }
+  return { 'Authorization': `Bearer ${token}` };
 }
 
 // ─── Authentication ──────────────────────────────────────
@@ -35,10 +53,21 @@ export async function registerUser({ full_name, email, password }) {
 }
 
 export async function fetchCurrentUser(token) {
+  const authToken = token || localStorage.getItem('learnlens_token');
+  if (!authToken || authToken === 'undefined' || authToken === 'null' || isTokenExpired(authToken)) {
+    localStorage.removeItem('learnlens_token');
+    return null;
+  }
   const res = await fetch(`${API_BASE}/auth/me`, {
-    headers: { 'Authorization': `Bearer ${token}` }
+    headers: { 'Authorization': `Bearer ${authToken}` }
   });
-  if (!res.ok) throw new Error('Failed to fetch user');
+  if (!res.ok) {
+    if (res.status === 401) {
+      localStorage.removeItem('learnlens_token');
+      return null;
+    }
+    throw new Error('Failed to fetch user');
+  }
   return res.json();
 }
 

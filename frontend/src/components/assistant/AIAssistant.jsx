@@ -26,6 +26,7 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [conversationId, setConversationId] = useState(null);
   const messageEndRef = useRef(null);
+  const textareaRef = useRef(null);
 
   // Auto-scroll message list when messages change or while loading
   const scrollToBottom = () => {
@@ -118,11 +119,19 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
   };
 
   const handleSendMessage = async (e) => {
-    e.preventDefault();
+    if (e) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    }
     if (!inputPrompt.trim() || isLoading) return;
 
     const queryText = inputPrompt.trim();
     setInputPrompt('');
+
+    // Re-focus the textarea after submitting
+    setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 0);
 
     const userMsg = {
       id: Date.now(),
@@ -190,7 +199,20 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
       setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsLoading(false);
+      setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 50);
     }
+  };
+
+  const handleKeyDown = (e) => {
+    // If Enter is pressed without Shift: submit the question
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSendMessage(e);
+    }
+    // If Shift + Enter is pressed: standard textarea behavior (inserts new line)
   };
 
   return (
@@ -337,19 +359,22 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
       </div>
 
       {/* Input box */}
-      <form onSubmit={handleSendMessage} className="mt-4 pt-3 border-t border-slate-800/80 flex gap-2">
-        <input
-          type="text"
+      <form onSubmit={handleSendMessage} className="mt-4 pt-3 border-t border-slate-800/80 flex gap-2 items-end">
+        <textarea
+          ref={textareaRef}
+          rows={1}
           value={inputPrompt}
           onChange={(e) => setInputPrompt(e.target.value)}
+          onKeyDown={handleKeyDown}
           disabled={isLoading}
-          placeholder="Ask a question about this lecture..."
-          className="flex-1 bg-[#0b0f19] border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition disabled:opacity-50"
+          placeholder="Ask a question about this lecture... (Press Enter to send, Shift+Enter for new line)"
+          className="flex-1 bg-[#0b0f19] border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition disabled:opacity-50 resize-none max-h-32 min-h-[38px] leading-relaxed"
         />
         <button
           type="submit"
           disabled={isLoading || !inputPrompt.trim()}
-          className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-xs flex items-center justify-center transition shadow-md shadow-indigo-600/30"
+          className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-xl text-xs flex items-center justify-center transition shadow-md shadow-indigo-600/30 shrink-0 mb-0.5"
+          title="Send message"
         >
           {isLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
         </button>

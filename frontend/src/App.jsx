@@ -55,6 +55,7 @@ export default function App() {
   const renderPage = () => {
     switch (activeTab) {
       case 'dashboard':
+      case 'assistant':
         return <Dashboard key={`${user?.id}-${refreshKey}`} onNavigate={setActiveTab} />;
       case 'upload':
         return <UploadPage key={user?.id} onUploadComplete={handleUploadComplete} />;

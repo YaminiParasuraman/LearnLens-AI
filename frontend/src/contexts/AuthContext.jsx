@@ -12,16 +12,45 @@ export function AuthProvider({ children }) {
   // On mount, check for existing token and restore session
   useEffect(() => {
     const token = localStorage.getItem(TOKEN_KEY);
-    if (token) {
-      fetchCurrentUser(token)
-        .then((userData) => setUser(userData))
-        .catch(() => {
-          localStorage.removeItem(TOKEN_KEY);
-        })
-        .finally(() => setLoading(false));
-    } else {
+    if (!token || token === 'undefined' || token === 'null') {
+      localStorage.removeItem(TOKEN_KEY);
       setLoading(false);
+      return;
     }
+
+    // Proactively check if the JWT token is expired before sending any network request
+    try {
+      const parts = token.split('.');
+      if (parts.length === 3) {
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (payload.exp && Math.floor(Date.now() / 1000) >= payload.exp) {
+          localStorage.removeItem(TOKEN_KEY);
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+      }
+    } catch {
+      localStorage.removeItem(TOKEN_KEY);
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+
+    fetchCurrentUser(token)
+      .then((userData) => {
+        if (userData) {
+          setUser(userData);
+        } else {
+          localStorage.removeItem(TOKEN_KEY);
+          setUser(null);
+        }
+      })
+      .catch(() => {
+        localStorage.removeItem(TOKEN_KEY);
+        setUser(null);
+      })
+      .finally(() => setLoading(false));
   }, []);
 
   const login = useCallback(async (email, password) => {

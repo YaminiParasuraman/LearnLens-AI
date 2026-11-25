@@ -2,6 +2,7 @@ import React from 'react';
 import {
   GraduationCap,
   LayoutDashboard,
+  Sparkles,
   Upload,
   Youtube,
   FileText,
@@ -15,6 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, active: true },
+  { id: 'assistant', label: 'AI Assistant', icon: Sparkles },
   { id: 'upload', label: 'Upload Video', icon: Upload },
   { id: 'youtube', label: 'YouTube Video', icon: Youtube },
   { id: 'notes', label: 'Study Notes', icon: FileText },
