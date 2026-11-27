@@ -9,7 +9,9 @@ import {
   User,
   Film,
   Sparkles,
-  ChevronRight
+  ChevronRight,
+  Search,
+  X
 } from 'lucide-react';
 import { fetchConversations, deleteConversation, fetchVideos } from '../services/api';
 
@@ -20,6 +22,8 @@ export default function HistoryPage({ onSelectTab }) {
   const [selectedConv, setSelectedConv] = useState(null);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState(null);
+  const [convToDelete, setConvToDelete] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState(null);
 
   const loadData = async () => {
@@ -51,9 +55,9 @@ export default function HistoryPage({ onSelectTab }) {
     loadData();
   }, [selectedVideoFilter]);
 
-  const handleDelete = async (convId, e) => {
-    e.stopPropagation();
-    if (!window.confirm('Delete this conversation history?')) return;
+  const handleConfirmDelete = async () => {
+    if (!convToDelete || deletingId) return;
+    const convId = convToDelete.id;
     setDeletingId(convId);
     try {
       await deleteConversation(convId);
@@ -61,15 +65,30 @@ export default function HistoryPage({ onSelectTab }) {
       if (selectedConv?.id === convId) {
         setSelectedConv(null);
       }
+      setConvToDelete(null);
     } catch (err) {
       setError(err.message || 'Failed to delete conversation');
+      setConvToDelete(null);
     } finally {
       setDeletingId(null);
     }
   };
 
+  const filteredConversations = searchQuery.trim()
+    ? conversations.filter((c) => {
+        const q = searchQuery.toLowerCase();
+        const titleMatch = (c.title || '').toLowerCase().includes(q);
+        const msgMatch = (c.messages || []).some((m) => (m.text || '').toLowerCase().includes(q));
+        return titleMatch || msgMatch;
+      })
+    : conversations;
+
+  const selectedVideoTitle = selectedConv
+    ? videos.find((v) => v.id === selectedConv.video_id)?.title
+    : null;
+
   return (
-    <div className="p-6 max-w-[1400px] mx-auto space-y-6">
+    <div className="p-4 md:p-6 max-w-[1400px] mx-auto space-y-6">
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-lg">
         <div className="flex items-center gap-3">
@@ -87,7 +106,7 @@ export default function HistoryPage({ onSelectTab }) {
               <h2 className="text-lg font-bold text-white tracking-wide">Conversation History</h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Review saved questions, AI explanations, and evidence citations across lectures.
+              Review saved questions, AI explanations and lecture-grounded evidence across your videos.
             </p>
           </div>
         </div>
@@ -97,7 +116,7 @@ export default function HistoryPage({ onSelectTab }) {
           <select
             value={selectedVideoFilter}
             onChange={(e) => setSelectedVideoFilter(e.target.value)}
-            className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500"
+            className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500 max-w-full"
           >
             <option value="">All Lecture Videos ({videos.length})</option>
             {videos.map((v) => (
@@ -138,9 +157,33 @@ export default function HistoryPage({ onSelectTab }) {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Threads List (4 cols) */}
-          <div className="lg:col-span-5 space-y-2.5 max-h-[700px] overflow-y-auto pr-1">
-            {conversations.map((c) => {
+          {/* Threads List (5 cols) */}
+          <div className="lg:col-span-5 flex flex-col gap-3 max-h-[calc(100vh-220px)]">
+            {/* Search conversations */}
+            <div className="relative shrink-0">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search conversations..."
+                aria-label="Search conversations"
+                className="w-full bg-[#121827] border border-slate-800 text-xs text-slate-200 placeholder-slate-500 rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:border-indigo-500 transition"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear conversation search"
+                  className="absolute right-2.5 top-2 text-slate-500 hover:text-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5 overflow-y-auto pr-1 flex-1 min-h-0">
+            {filteredConversations.map((c) => {
               const isSelected = selectedConv?.id === c.id;
               const dateStr = new Date(c.created_at).toLocaleDateString(undefined, {
                 month: 'short',
@@ -166,10 +209,14 @@ export default function HistoryPage({ onSelectTab }) {
                     </h4>
                     <button
                       type="button"
-                      onClick={(e) => handleDelete(c.id, e)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConvToDelete(c);
+                      }}
                       disabled={deletingId === c.id}
-                      className="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-slate-800 transition"
+                      className="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-slate-800 transition cursor-pointer"
                       title="Delete thread"
+                      aria-label="Delete conversation"
                     >
                       {deletingId === c.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -191,25 +238,26 @@ export default function HistoryPage({ onSelectTab }) {
                 </div>
               );
             })}
+            </div>
           </div>
 
           {/* Messages Detail (7 cols) */}
-          <div className="lg:col-span-7 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-xl flex flex-col min-h-[500px]">
+          <div className="lg:col-span-7 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-xl flex flex-col max-h-[calc(100vh-220px)] min-h-[420px]">
             {selectedConv ? (
               <>
-                <div className="pb-3 border-b border-slate-800/80 flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-white text-sm">{selectedConv.title}</h3>
-                    <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                      Session ID #{selectedConv.id} · Video #{selectedConv.video_id}
+                <div className="pb-3 border-b border-slate-800/80 flex items-center justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-white text-sm truncate">{selectedConv.title}</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                      {selectedVideoTitle ? `${selectedVideoTitle} · ` : ''}Session #{selectedConv.id}
                     </p>
                   </div>
-                  <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 font-medium">
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 font-medium shrink-0">
                     {selectedConv.messages?.length || 0} Exchanged
                   </span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto space-y-4 py-4 max-h-[600px] pr-1">
+                <div className="flex-1 overflow-y-auto space-y-4 py-4 min-h-0 pr-1">
                   {selectedConv.messages && selectedConv.messages.length > 0 ? (
                     selectedConv.messages.map((m) => {
                       const isUser = m.sender === 'user';
@@ -267,6 +315,58 @@ export default function HistoryPage({ onSelectTab }) {
                 <p className="text-xs">Select a conversation thread from the left to view messages.</p>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {convToDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete Conversation"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div className="bg-[#121827] border border-slate-700/80 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white">Delete Conversation</h3>
+                <p className="text-sm text-slate-300 mt-1">
+                  Are you sure you want to delete this conversation?
+                </p>
+                <p className="text-xs text-slate-400 mt-1 truncate">
+                  {convToDelete.title}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConvToDelete(null)}
+                disabled={Boolean(deletingId)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={Boolean(deletingId)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-red-600 hover:bg-red-500 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {deletingId ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <span>Delete</span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

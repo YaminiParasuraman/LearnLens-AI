@@ -31,7 +31,7 @@ export default function HomePage({ onSelectVideo }) {
     <div className="max-w-5xl mx-auto py-10 px-4">
       {/* Hero Header */}
       <div className="text-center mb-10">
-        <h1 className="text-3xl font-bold text-slate-900 mb-2">Video RAG Learning Assistant</h1>
+        <h1 className="text-3xl font-bold text-slate-900 mb-2">LearnLens AI</h1>
         <p className="text-slate-600 max-w-xl mx-auto text-sm">
           Upload educational videos, extract insights, and ask questions with direct timestamp citations.
           Built to run smoothly on an 8 GB RAM laptop.

@@ -86,30 +86,47 @@ class TesseractOCRService:
         except Exception as e:
             logger.warning(f"Could not initialize Tesseract OCR engine: {e}")
             self._available = False
+        self._api = None
+        self._api_lock = __import__("threading").Lock()
 
     @property
     def is_available(self) -> bool:
         return self._available
 
+    def _get_api(self):
+        """Reuse a single PyTessBaseAPI instance instead of re-initializing per frame."""
+        if self._api is None:
+            import tesserocr
+            self._api = tesserocr.PyTessBaseAPI(path=str(self.tessdata_dir), lang='eng')
+        return self._api
+
     def extract_text_from_frame(self, frame_path: Union[Path, str]) -> Optional[str]:
         """
         Extracts visible text from a single video frame image.
-        Returns cleaned text or None if no text is found or OCR is unavailable.
-        Original frame image file is completely preserved.
+        Skips blank/low-variance frames, caps oversized dimensions, and reuses
+        a single PyTessBaseAPI instance for low-RAM efficiency.
         """
         path_obj = Path(frame_path)
         if not self._available or not path_obj.exists():
             return None
 
         try:
-            import tesserocr
-            from PIL import Image
+            from PIL import Image, ImageStat
 
-            # Open image in read mode without modifying it
             with Image.open(path_obj) as img:
-                # Convert to grayscale for faster, lightweight OCR processing
                 gray_img = img.convert('L')
-                raw_text = tesserocr.image_to_text(gray_img, path=str(self.tessdata_dir), lang='eng')
+                # Skip blank/solid-color frames with near-zero contrast
+                if ImageStat.Stat(gray_img).stddev[0] < 8.0:
+                    return None
+                # Cap width at 960px to avoid excessive memory/CPU on large frames
+                if gray_img.width > 960:
+                    new_h = int(gray_img.height * (960 / gray_img.width))
+                    gray_img = gray_img.resize((960, new_h))
+
+                with self._api_lock:
+                    api = self._get_api()
+                    api.SetImage(gray_img)
+                    raw_text = api.GetUTF8Text()
                 return clean_ocr_text(raw_text)
         except Exception as e:
             logger.warning(f"Tesseract OCR extraction failed on {path_obj.name}: {e}")

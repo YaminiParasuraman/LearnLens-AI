@@ -43,6 +43,7 @@ class Video(Base):
     quizzes = relationship("Quiz", back_populates="video", cascade="all, delete-orphan")
     frames = relationship("VideoFrame", back_populates="video", cascade="all, delete-orphan")
     chunks = relationship("TranscriptChunk", back_populates="video", cascade="all, delete-orphan")
+    processing_jobs = relationship("ProcessingJob", back_populates="video", cascade="all, delete-orphan")
 
 
 class Transcript(Base):
@@ -161,6 +162,24 @@ class TranscriptChunk(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     video = relationship("Video", back_populates="chunks")
+
+
+class ProcessingJob(Base):
+    __tablename__ = "processing_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    video_id = Column(Integer, ForeignKey("videos.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    status = Column(String(30), default="queued", nullable=False)  # queued, processing, completed, failed, cancelled
+    current_stage = Column(String(120), default="Queued for processing", nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    elapsed_seconds = Column(Integer, default=0)
+    last_heartbeat_at = Column(DateTime, default=datetime.utcnow)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    video = relationship("Video", back_populates="processing_jobs")
 
 
 

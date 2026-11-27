@@ -23,7 +23,10 @@ import {
   AlertCircle, 
   ChevronDown,
   Info,
-  Loader2
+  Loader2,
+  Eye,
+  EyeOff,
+  Layers
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { 
@@ -65,7 +68,7 @@ export default function SettingsPage() {
 
   // ─── 5. Video Processing Settings State ───
   const [transcriptPreference, setTranscriptPreference] = useState('hybrid');
-  const [frameInterval, setFrameInterval] = useState('30');
+  const [frameInterval, setFrameInterval] = useState('15');
   const [ocrPreference, setOcrPreference] = useState(true);
 
   // ─── 6. Notification Settings State ───
@@ -77,6 +80,12 @@ export default function SettingsPage() {
   const [shareAnonymousAnalytics, setShareAnonymousAnalytics] = useState(false);
   const [showClearHistoryModal, setShowClearHistoryModal] = useState(false);
   const [isClearingHistory, setIsClearingHistory] = useState(false);
+
+  // ─── 8. Learning Content Visibility State ───
+  const [showTranscript, setShowTranscript] = useState(true);
+  const [showExtractedFrames, setShowExtractedFrames] = useState(true);
+  const [showOcrText, setShowOcrText] = useState(true);
+  const [showProcessingDetails, setShowProcessingDetails] = useState(true);
 
   // ─── Loading & Feedback State ───
   const [loadingInitialSettings, setLoadingInitialSettings] = useState(true);
@@ -117,6 +126,10 @@ export default function SettingsPage() {
           if (pref.processingCompletionAlerts !== undefined) setProcessingCompletionAlerts(pref.processingCompletionAlerts);
           if (pref.quizReminderAlerts !== undefined) setQuizReminderAlerts(pref.quizReminderAlerts);
           if (pref.shareAnonymousAnalytics !== undefined) setShareAnonymousAnalytics(pref.shareAnonymousAnalytics);
+          if (pref.showTranscript !== undefined) setShowTranscript(pref.showTranscript);
+          if (pref.showExtractedFrames !== undefined) setShowExtractedFrames(pref.showExtractedFrames);
+          if (pref.showOcrText !== undefined) setShowOcrText(pref.showOcrText);
+          if (pref.showProcessingDetails !== undefined) setShowProcessingDetails(pref.showProcessingDetails);
         }
       } catch {
         // Fallback to initial defaults if offline or network issue
@@ -183,7 +196,11 @@ export default function SettingsPage() {
       enableNotifications,
       processingCompletionAlerts,
       quizReminderAlerts,
-      shareAnonymousAnalytics
+      shareAnonymousAnalytics,
+      showTranscript,
+      showExtractedFrames,
+      showOcrText,
+      showProcessingDetails
     };
 
     try {
@@ -263,18 +280,15 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 space-y-8 max-w-5xl mx-auto select-none">
+    <div className="p-4 md:p-6 space-y-6 max-w-5xl mx-auto">
       {/* ─── Page Header ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
-            <span>Platform Settings</span>
-            <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 font-medium">
-              Synchronized
-            </span>
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Settings &amp; Preferences
           </h1>
           <p className="text-slate-400 text-xs sm:text-sm mt-1">
-            Personalize your AI tutor, video engine, and account security
+            Personalize your AI learning experience, video processing and account preferences.
           </p>
         </div>
 
@@ -282,7 +296,7 @@ export default function SettingsPage() {
         <button
           onClick={handleSavePreferences}
           disabled={savingGlobal}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:via-indigo-500 hover:to-purple-500 text-white font-semibold text-sm rounded-xl shadow-lg shadow-indigo-600/25 transition duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-sm transition duration-150 cursor-pointer disabled:opacity-50 shrink-0"
         >
           {savingGlobal ? (
             <Loader2 className="w-4 h-4 animate-spin text-white" />
@@ -311,8 +325,31 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {/* ─── Compact Section Navigation ─── */}
+      <nav aria-label="Settings sections" className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {[
+          { id: 'settings-profile', label: 'Profile' },
+          { id: 'settings-account', label: 'Account' },
+          { id: 'settings-appearance', label: 'Appearance' },
+          { id: 'settings-ai', label: 'AI Tutor' },
+          { id: 'settings-video', label: 'Video Processing' },
+          { id: 'settings-notifications', label: 'Notifications' },
+          { id: 'settings-visibility', label: 'Content Visibility' },
+          { id: 'settings-privacy', label: 'Privacy & Data' }
+        ].map((sec) => (
+          <button
+            key={sec.id}
+            type="button"
+            onClick={() => document.getElementById(sec.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-[#121827] text-slate-300 hover:text-white border border-slate-800/80 hover:border-indigo-500/40 hover:bg-[#151c30] transition cursor-pointer"
+          >
+            {sec.label}
+          </button>
+        ))}
+      </nav>
+
       {/* ─── Section 1: Profile Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
+      <section id="settings-profile" className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
         <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800/60">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
@@ -821,7 +858,84 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      {/* ─── Section 7: Privacy Settings ─── */}
+      {/* ─── Section 7: Learning Content Visibility ─── */}
+      <section id="settings-visibility" className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
+        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
+            <Layers className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-white">Learning Content Visibility</h2>
+            <p className="text-xs text-slate-400">Control which content sections appear on the dashboard video panel</p>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {[
+            {
+              id: 'vis-transcript',
+              label: 'Show Transcript',
+              desc: 'Display the full clickable transcript below the video player',
+              icon: FileText,
+              checked: showTranscript,
+              setter: setShowTranscript
+            },
+            {
+              id: 'vis-frames',
+              label: 'Show Extracted Frames',
+              desc: 'Display the visual frames gallery captured from the lecture video',
+              icon: ImageIcon,
+              checked: showExtractedFrames,
+              setter: setShowExtractedFrames
+            },
+            {
+              id: 'vis-ocr',
+              label: 'Show OCR Text',
+              desc: 'Display recognized text from lecture slides and whiteboard frames',
+              icon: Cpu,
+              checked: showOcrText,
+              setter: setShowOcrText
+            },
+            {
+              id: 'vis-processing',
+              label: 'Show Processing Details',
+              desc: 'Display video status badges, duration, transcript availability, and frame count',
+              icon: Info,
+              checked: showProcessingDetails,
+              setter: setShowProcessingDetails
+            }
+          ].map((toggle) => {
+            const Icon = toggle.icon;
+            return (
+              <div 
+                key={toggle.id}
+                className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-400">
+                    <Icon className="w-4 h-4 text-cyan-400" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-semibold text-slate-200">{toggle.label}</h4>
+                    <p className="text-[11px] text-slate-500">{toggle.desc}</p>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input 
+                    type="checkbox" 
+                    checked={toggle.checked} 
+                    onChange={(e) => toggle.setter(e.target.checked)}
+                    className="sr-only peer" 
+                  />
+                  <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ─── Section 8: Privacy Settings ─── */}
       <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
         <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
           <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">

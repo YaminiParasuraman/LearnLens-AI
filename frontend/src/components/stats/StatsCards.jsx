@@ -71,15 +71,22 @@ export default function StatsCards({ refreshTrigger = 0, onNavigate }) {
   }, [refreshTrigger]);
 
   const handleCardClick = (cardId) => {
+    if (cardId === 'videos') {
+      if (counts.videos === 0 && onNavigate) {
+        onNavigate('upload');
+      } else {
+        document.getElementById('video-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
     if (!onNavigate) return;
-    if (cardId === 'videos') onNavigate('dashboard');
-    else if (cardId === 'conversations') onNavigate('history');
+    if (cardId === 'conversations') onNavigate('history');
     else if (cardId === 'notes') onNavigate('notes');
     else if (cardId === 'quizzes') onNavigate('quiz');
   };
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
       {cardConfig.map((card) => {
         const Icon = card.icon;
         const value = counts[card.id] ?? 0;

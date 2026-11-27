@@ -72,45 +72,44 @@ class CloudAIService:
         if not texts:
             return []
 
-        # If offline or network resolution fails, immediately fallback to deterministic local embedding without latency
+        # Process in configurable batches and deduplicate identical texts
+        batch_size = max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", getattr(settings, "EMBEDDING_BATCH_SIZE", 32))))
+        unique_texts = list(dict.fromkeys(texts))
+        text_to_emb: Dict[str, List[float]] = {}
+
         if self.is_configured():
             try:
                 from google import genai
 
                 client = genai.Client(api_key=self.api_key)
-                embeddings = []
-
-                # gemini-embedding-001 is preferred (3072-dim, available on this account)
-                # gemini-embedding-2 is the newer multimodal model
                 model_candidates = ["gemini-embedding-001", "gemini-embedding-2"]
-                for text in texts:
-                    emb_val = None
+
+                for start in range(0, len(unique_texts), batch_size):
+                    batch = unique_texts[start : start + batch_size]
+                    batch_embs = None
                     for m in model_candidates:
                         try:
                             res = client.models.embed_content(
                                 model=m,
-                                contents=text
+                                contents=batch
                             )
-                            if hasattr(res, "embedding") and hasattr(res.embedding, "values"):
-                                emb_val = list(res.embedding.values)
-                                break
-                            elif hasattr(res, "embeddings") and len(res.embeddings) > 0:
-                                emb_val = list(res.embeddings[0].values)
+                            if hasattr(res, "embeddings") and len(res.embeddings) == len(batch):
+                                batch_embs = [list(e.values) for e in res.embeddings]
                                 break
                         except Exception as m_err:
-                            logger.debug(f"Embedding model {m} failed: {m_err}")
+                            logger.debug(f"Batch embedding model {m} failed: {m_err}")
                             if "11001" in str(m_err) or "getaddrinfo" in str(m_err) or "ConnectError" in str(m_err):
-                                # Network is offline/sandboxed, avoid loop overhead
                                 raise m_err
                             continue
 
-                    if emb_val:
-                        embeddings.append(emb_val)
+                    if batch_embs:
+                        for t, emb in zip(batch, batch_embs):
+                            text_to_emb[t] = emb
                     else:
-                        embeddings.append(_deterministic_local_embedding(text))
+                        for t in batch:
+                            text_to_emb[t] = _deterministic_local_embedding(t)
 
-                if len(embeddings) == len(texts):
-                    return embeddings
+                return [text_to_emb.get(t) or _deterministic_local_embedding(t) for t in texts]
             except Exception as e:
                 logger.debug(f"Cloud embedding API call: {e}. Using deterministic fallback vector.")
 
@@ -339,6 +338,11 @@ class CloudAIService:
             if txt:
                 transcript_lines.append(f"[{ts}] {txt}")
         transcript_text = "\n".join(transcript_lines)
+        # Cap transcript context for fast, low-latency note generation on long lectures
+        if len(transcript_text) > 18000:
+            step = max(1, len(transcript_lines) // 120)
+            sampled = transcript_lines[::step][:120]
+            transcript_text = "\n".join(sampled)
 
         # Format frames summary with visual descriptions
         frames_summary_lines = []
@@ -806,6 +810,11 @@ class CloudAIService:
             if txt:
                 transcript_lines.append(f"[{ts}] {txt}")
         transcript_text = "\n".join(transcript_lines)
+        # Cap transcript context for fast, low-latency note generation on long lectures
+        if len(transcript_text) > 18000:
+            step = max(1, len(transcript_lines) // 120)
+            sampled = transcript_lines[::step][:120]
+            transcript_text = "\n".join(sampled)
 
         frames_summary = ""
         if frames:

@@ -131,16 +131,84 @@ async def get_video_status(
         VideoFrame.ocr_text.isnot(None),
         VideoFrame.ocr_text != ""
     ).count()
+    from datetime import datetime, timezone
+    from app.models.models import ProcessingJob
+
+    job = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.video_id == video_id)
+        .order_by(ProcessingJob.id.desc())
+        .first()
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    if job and job.started_at:
+        started_at = job.started_at.replace(tzinfo=timezone.utc)
+    elif video.created_at:
+        started_at = video.created_at.replace(tzinfo=timezone.utc)
+    else:
+        started_at = now_utc
+
+    job_status = job.status if job else (
+        "queued" if video.status == "Uploaded"
+        else "processing" if video.status == "Processing"
+        else "completed" if video.status == "Completed"
+        else "failed"
+    )
+
+    if job_status in ("completed", "failed", "cancelled") and job and job.elapsed_seconds is not None:
+        elapsed = max(0, int(job.elapsed_seconds))
+    elif job_status == "processing":
+        elapsed = max(0, int((now_utc - started_at).total_seconds()))
+    else:
+        elapsed = 0
+
+    last_hb = job.last_heartbeat_at.replace(tzinfo=timezone.utc) if (job and job.last_heartbeat_at) else started_at
+    seconds_since_hb = max(0, int((now_utc - last_hb).total_seconds()))
+    is_stuck = (job_status == "processing") and (seconds_since_hb > 180)
+
+    current_stage = (
+        job.current_stage if (job and job.current_stage)
+        else "Queued for processing" if video.status == "Uploaded"
+        else "Extracting audio" if video.status == "Processing"
+        else "Processing completed" if video.status == "Completed"
+        else "Processing failed"
+    )
+
     return {
+        "job_id": job.id if job else None,
         "video_id": video.id,
         "title": video.title,
         "status": video.status,
+        "job_status": job_status,
         "frames_extracted": frames_count,
         "ocr_frames_detected": ocr_frames_count,
         "ocr_status": "Completed" if video.status == "Completed" else ("Processing" if video.status == "Processing" else "Pending"),
         "duration": video.duration,
-        "error_message": video.error_message
+        "error_message": (job.error_message if job and job.error_message else video.error_message),
+        "processing_started_at": started_at.isoformat(),
+        "processing_ended_at": job.ended_at.replace(tzinfo=timezone.utc).isoformat() if (job and job.ended_at) else None,
+        "elapsed_seconds": elapsed,
+        "current_stage": current_stage,
+        "is_stuck": is_stuck
     }
+
+
+@router.post("/videos/{video_id}/retry", tags=["Videos"])
+async def retry_video_processing(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Retry processing for a failed or stuck video without creating a duplicate record."""
+    video = get_user_video_or_404(video_id, current_user, db)
+    if video.status == "Completed":
+        return {"video_id": video.id, "status": video.status, "message": "Video is already completed."}
+    video.status = "Uploaded"
+    video.error_message = None
+    db.commit()
+    video_processor.process_video_task(video.id)
+    return {"video_id": video.id, "status": video.status, "message": "Retry scheduled."}
 
 
 @router.post(
@@ -307,28 +375,13 @@ async def add_youtube_video(
             background_tasks.add_task(
                 video_processor.process_video_task,
                 existing_video.id,
-                request.frame_interval or 10
+                request.frame_interval or settings.FRAME_INTERVAL_SECONDS
             )
         return existing_video
 
-    # 2. Fetch public metadata (title, duration) with error handling
-    title = request.title.strip() if request.title else None
+    # 2. Set initial title immediately (metadata & duration are fetched in background)
+    title = request.title.strip() if request.title else f"YouTube Lecture ({yt_id})"
     duration = 0.0
-    try:
-        meta = fetch_youtube_metadata(canonical_url)
-        if not title and meta.get("title"):
-            title = meta["title"]
-        duration = meta.get("duration", 0.0)
-    except ValueError as ve:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(ve)
-        )
-    except Exception as e:
-        logger.warning(f"Could not pre-fetch YouTube metadata for {canonical_url}: {e}")
-
-    if not title:
-        title = f"YouTube Lecture ({yt_id})"
 
     # 3. Save Video Record in SQLite with owner_user_id
     video_record = Video(
@@ -350,7 +403,7 @@ async def add_youtube_video(
     background_tasks.add_task(
         video_processor.process_video_task,
         video_record.id,
-        request.frame_interval or 10
+        request.frame_interval or settings.FRAME_INTERVAL_SECONDS
     )
 
     return video_record
@@ -554,13 +607,20 @@ def get_video_notes(
 @router.post("/videos/{video_id}/notes/generate", response_model=List[StudyNoteResponse], tags=["Study Notes"])
 def generate_video_notes(
     video_id: int,
+    force: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Generate structured, exam-ready educational study notes from the selected video's transcript.
+    Returns cached notes immediately if already generated unless force=True.
     """
     video = get_user_video_or_404(video_id, current_user, db)
+
+    if not force:
+        existing_notes = db.query(StudyNote).filter(StudyNote.video_id == video_id).order_by(StudyNote.id.asc()).all()
+        if existing_notes:
+            return [format_note_response(n, db) for n in existing_notes]
 
     transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).order_by(Transcript.start_time.asc()).all()
     if not transcripts:
@@ -984,6 +1044,105 @@ def reindex_video(
         "chunks_created": len(chunks),
         "message": f"Successfully re-indexed {len(chunks)} RAG chunks for video '{video.title}'."
     }
+
+
+@router.get("/search", tags=["Search"])
+def search_learning_content(
+    q: str = "",
+    limit: int = 20,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Search across the authenticated user's videos, transcripts, OCR frame text, and study notes.
+    Strictly isolated to current_user.id.
+    """
+    query_str = (q or "").strip()
+    if not query_str:
+        return {"results": []}
+
+    pattern = f"%{query_str}%"
+    results = []
+
+    # 1. Videos
+    videos = (
+        db.query(Video)
+        .filter(Video.user_id == current_user.id, Video.title.ilike(pattern))
+        .limit(5)
+        .all()
+    )
+    for v in videos:
+        results.append({
+            "type": "video",
+            "video_id": v.id,
+            "video_title": v.title,
+            "preview": f"Status: {v.status}",
+            "timestamp": None,
+            "timestamp_formatted": None
+        })
+
+    # 2. Transcripts
+    transcripts = (
+        db.query(Transcript, Video.title)
+        .join(Video, Transcript.video_id == Video.id)
+        .filter(Video.user_id == current_user.id, Transcript.text.ilike(pattern))
+        .limit(8)
+        .all()
+    )
+    for t, v_title in transcripts:
+        sec = int(t.start_time or 0)
+        ts_fmt = f"{sec // 60:02d}:{sec % 60:02d}"
+        results.append({
+            "type": "transcript",
+            "video_id": t.video_id,
+            "video_title": v_title,
+            "preview": t.text,
+            "timestamp": t.start_time,
+            "timestamp_formatted": ts_fmt
+        })
+
+    # 3. OCR Frame Text
+    frames = (
+        db.query(VideoFrame, Video.title)
+        .join(Video, VideoFrame.video_id == Video.id)
+        .filter(Video.user_id == current_user.id, VideoFrame.ocr_text.ilike(pattern))
+        .limit(6)
+        .all()
+    )
+    for f, v_title in frames:
+        sec = int(f.timestamp or 0)
+        ts_fmt = f"{sec // 60:02d}:{sec % 60:02d}"
+        results.append({
+            "type": "ocr",
+            "video_id": f.video_id,
+            "video_title": v_title,
+            "preview": f.ocr_text,
+            "timestamp": f.timestamp,
+            "timestamp_formatted": ts_fmt
+        })
+
+    # 4. Study Notes
+    notes = (
+        db.query(Note, Video.title)
+        .join(Video, Note.video_id == Video.id)
+        .filter(
+            Video.user_id == current_user.id,
+            (Note.title.ilike(pattern)) | (Note.description.ilike(pattern))
+        )
+        .limit(6)
+        .all()
+    )
+    for n, v_title in notes:
+        results.append({
+            "type": "note",
+            "video_id": n.video_id,
+            "video_title": v_title,
+            "preview": f"{n.title}: {(n.description or '')[:140]}",
+            "timestamp": None,
+            "timestamp_formatted": n.timestamp
+        })
+
+    return {"results": results[:limit]}
 
 
 @router.get("/chat/debug", tags=["RAG Chat"])

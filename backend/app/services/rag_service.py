@@ -40,8 +40,8 @@ class RAGService:
     CHUNK_OVERLAP = 2         # number of overlapping entries between consecutive chunks
     RETRIEVAL_RELEVANCE_THRESHOLD = 0.30  # minimum cosine similarity to consider a chunk relevant
 
-    @staticmethod
-    def chunk_transcripts(transcripts: List[Transcript], max_duration_sec: float = 35.0) -> List[Dict[str, Any]]:
+    @classmethod
+    def chunk_transcripts(cls, transcripts: List[Transcript], max_duration_sec: float = 35.0) -> List[Dict[str, Any]]:
         """
         Split transcripts into overlapping, sentence‑based chunks while preserving the
         original timestamps. Each chunk contains up to ``CHUNK_MAX_SENTENCES``
@@ -57,7 +57,7 @@ class RAGService:
         i = 0
         chunk_idx = 1
         while i < len(transcripts):
-            window = transcripts[i : i + CHUNK_MAX_SENTENCES]
+            window = transcripts[i : i + cls.CHUNK_MAX_SENTENCES]
             if not window:
                 break
             start_time = window[0].start_time
@@ -72,16 +72,21 @@ class RAGService:
                 "text": text,
             })
             # Advance with overlap
-            i += CHUNK_MAX_SENTENCES - CHUNK_OVERLAP
+            i += max(1, cls.CHUNK_MAX_SENTENCES - cls.CHUNK_OVERLAP)
             chunk_idx += 1
         return chunks
 
     @classmethod
-    def index_video_transcripts(cls, video_id: int, db: Session) -> List[TranscriptChunk]:
+    def index_video_transcripts(cls, video_id: int, db: Session, force: bool = False) -> List[TranscriptChunk]:
         """
-        Extracts transcripts, chunks them, generates cloud embeddings,
-        and persists them into SQLite (Requirements 1, 2, 3, 4, 5).
+        Extracts transcripts, chunks them, generates batch embeddings,
+        and persists them into SQLite. Reuses existing chunks if already indexed unless force=True.
         """
+        if not force:
+            existing = db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).order_by(TranscriptChunk.chunk_index.asc()).all()
+            if existing:
+                return existing
+
         # Remove old chunks for this video if re-indexing
         db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).delete()
         db.commit()
@@ -177,32 +182,44 @@ class RAGService:
             return []
 
         from pathlib import Path
-        updated_count = 0
-        for f in frames:
-            frame_path = Path(f.file_path)
-            if not frame_path.exists():
-                continue
+        from concurrent.futures import ThreadPoolExecutor
 
-            # 1. Generate visual description if missing (incorporating OCR text if available)
-            if not f.visual_description:
+        frames_to_describe = [
+            f for f in frames
+            if not f.visual_description and Path(f.file_path).exists()
+        ]
+
+        # 1. Generate visual descriptions in parallel (up to 4 workers)
+        if frames_to_describe:
+            def _describe(frame_obj):
+                try:
+                    return frame_obj.id, cloud_ai_service.describe_frame(Path(frame_obj.file_path))
+                except Exception as desc_err:
+                    logger.warning(f"Error describing frame {frame_obj.id}: {desc_err}")
+                    return frame_obj.id, None
+
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                desc_results = dict(executor.map(_describe, frames_to_describe))
+
+            for f in frames_to_describe:
                 ocr_context = f" [Slide/Screen Text: {f.ocr_text}]" if f.ocr_text else ""
-                desc = cloud_ai_service.describe_frame(frame_path)
+                desc = desc_results.get(f.id)
                 if desc:
                     f.visual_description = f"{desc}{ocr_context}" if ocr_context and ocr_context not in desc else desc
-                    updated_count += 1
                 elif f.ocr_text:
                     f.visual_description = f"Lecture screen displaying: {f.ocr_text}"
-                    updated_count += 1
 
-            # 2. Generate embedding for visual description if missing
-            if f.visual_description and not f.embedding:
-                try:
-                    embs = cloud_ai_service.generate_embeddings([f.visual_description])
-                    if embs and len(embs[0]) > 0:
-                        f.embedding = json.dumps(embs[0])
-                        updated_count += 1
-                except Exception as emb_err:
-                    logger.warning(f"Error embedding visual description for frame {f.id}: {emb_err}")
+        # 2. Batch-generate embeddings for all frames missing an embedding
+        frames_to_embed = [f for f in frames if f.visual_description and not f.embedding]
+        if frames_to_embed:
+            try:
+                texts = [f.visual_description for f in frames_to_embed]
+                embs = cloud_ai_service.generate_embeddings(texts)
+                for f, emb in zip(frames_to_embed, embs):
+                    if emb and len(emb) > 0:
+                        f.embedding = json.dumps(emb)
+            except Exception as emb_err:
+                logger.warning(f"Error batch-embedding visual descriptions for video {video_id}: {emb_err}")
 
         db.commit()
         logger.info(f"Indexed visual descriptions and embeddings for {len(frames)} frames of video {video_id}.")

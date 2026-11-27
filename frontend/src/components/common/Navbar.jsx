@@ -13,7 +13,7 @@ export default function Navbar({ onNavigateHome, currentVideoTitle }) {
             <Video className="w-5 h-5" />
           </div>
           <div>
-            <span className="font-bold text-slate-800 text-lg">Video RAG Assistant</span>
+            <span className="font-bold text-slate-800 text-lg">LearnLens AI</span>
             <span className="hidden sm:inline-block ml-2 text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-medium">
               Lightweight Cloud AI
             </span>

@@ -10,9 +10,13 @@ import {
   Clock,
   Sliders,
   Image as ImageIcon,
-  FileText
+  FileText,
+  Sparkles,
+  Info
 } from 'lucide-react';
 import { addYouTubeVideo, fetchVideoStatus } from '../services/api';
+
+const YOUTUBE_URL_REGEX = /^(https?:\/\/)?(www\.)?(youtube\.com\/(watch\?v=|embed\/|v\/|shorts\/)|youtu\.be\/)[a-zA-Z0-9_-]{11}/;
 
 export default function YouTubePage({ onVideoAdded }) {
   const [url, setUrl] = useState('');
@@ -40,10 +44,16 @@ export default function YouTubePage({ onVideoAdded }) {
     };
   }, [result, processingStatus?.status]);
 
+  const isUrlValid = url.trim().length > 0 && YOUTUBE_URL_REGEX.test(url.trim());
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!url.trim()) {
-      setError('Please enter a video URL.');
+      setError('Please enter a YouTube video URL.');
+      return;
+    }
+    if (!YOUTUBE_URL_REGEX.test(url.trim())) {
+      setError('Please enter a valid YouTube URL (e.g., https://www.youtube.com/watch?v=...).');
       return;
     }
 
@@ -78,22 +88,22 @@ export default function YouTubePage({ onVideoAdded }) {
   };
 
   return (
-    <div className="p-6 max-w-2xl mx-auto space-y-6">
+    <div className="p-4 md:p-6 max-w-4xl mx-auto space-y-6">
       {/* Header */}
-      <div>
-        <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400">
-            <Youtube className="w-4 h-4" />
-          </div>
-          Add YouTube Lecture
-        </h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Paste a YouTube video link to extract transcripts and 10s visual frames for Multimodal RAG.
-        </p>
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 rounded-xl bg-red-600/15 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0 mt-0.5">
+          <Youtube className="w-5 h-5" />
+        </div>
+        <div>
+          <h2 className="text-xl font-bold text-white tracking-tight">Add YouTube Lecture</h2>
+          <p className="text-sm text-slate-400 mt-1">
+            Transform YouTube lectures into searchable learning material with transcripts, visual frames and AI-powered insights.
+          </p>
+        </div>
       </div>
 
       {/* Form Card */}
-      <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-6 shadow-xl space-y-5">
+      <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-5 md:p-6 shadow-xl space-y-5">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
@@ -107,23 +117,31 @@ export default function YouTubePage({ onVideoAdded }) {
                 setUrl(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="https://www.youtube.com/watch?v=..."
+              placeholder="Paste your YouTube lecture URL here..."
               className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition placeholder-slate-500"
               required
             />
+            {url.trim() && !isUrlValid && (
+              <p className="text-[11px] text-amber-400 mt-1.5">
+                Enter a valid YouTube link (youtube.com/watch?v=..., youtu.be/..., or youtube.com/shorts/...).
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
                 <Film className="w-3.5 h-3.5 text-purple-400" />
-                Custom Lecture Title <span className="text-slate-500 font-normal">(Optional)</span>
+                <span>Custom Lecture Title</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-normal">
+                  Optional
+                </span>
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Intro to Machine Learning"
+                placeholder="Enter a lecture title or leave blank to use the video title"
                 className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition placeholder-slate-500"
               />
             </div>
@@ -143,13 +161,16 @@ export default function YouTubePage({ onVideoAdded }) {
                 <option value={20}>Every 20 seconds (Balanced)</option>
                 <option value={30}>Every 30 seconds (Compact)</option>
               </select>
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Controls how frequently visual frames are extracted from the lecture.
+              </p>
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={submitting || !url.trim()}
-            className="w-full py-2.5 bg-gradient-to-r from-red-600 via-rose-600 to-purple-600 hover:from-red-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl shadow-lg shadow-red-600/25 transition disabled:opacity-50 flex items-center justify-center gap-2"
+            disabled={submitting || !isUrlValid}
+            className="w-full h-11 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
           >
             {submitting ? (
               <>
@@ -219,6 +240,33 @@ export default function YouTubePage({ onVideoAdded }) {
             </p>
           </div>
         )}
+      </div>
+
+      {/* How It Works */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold text-white">How It Works</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { step: 'Step 1: Video Information', desc: 'Retrieve available video information.', icon: Info },
+            { step: 'Step 2: Transcript', desc: 'Retrieve or generate the lecture transcript.', icon: FileText },
+            { step: 'Step 3: Visual Frames', desc: 'Extract selected frames at the configured interval.', icon: ImageIcon },
+            { step: 'Step 4: AI Learning', desc: 'Ask questions, generate notes and create quizzes.', icon: Sparkles }
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.step}
+                className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 space-y-2"
+              >
+                <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+                  <Icon className="w-4 h-4" />
+                </div>
+                <h4 className="text-xs font-semibold text-white">{item.step}</h4>
+                <p className="text-[11px] text-slate-400 leading-relaxed">{item.desc}</p>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

@@ -31,14 +31,25 @@ export default function App() {
   const { user, loading } = useAuth();
   const [authPage, setAuthPage] = useState('login'); // 'login' or 'register'
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const [navSelectedVideoId, setNavSelectedVideoId] = useState(null);
+  const [navQuestion, setNavQuestion] = useState(null);
+
+  const handleAskFromNav = useCallback((question) => {
+    setNavQuestion({ text: question, id: Date.now() });
+    setActiveTab('dashboard');
+  }, []);
 
   const handleUploadComplete = useCallback(() => {
-    // Trigger dashboard refresh after upload or adding video
     setRefreshKey((k) => k + 1);
-    // Switch to dashboard to show the new video
     setActiveTab('dashboard');
+  }, []);
+
+  const handleSelectTab = useCallback((tab) => {
+    setActiveTab(tab);
+    setSidebarOpen(false); // close mobile drawer on navigation
   }, []);
 
   if (loading) return <LoadingScreen />;
@@ -56,19 +67,26 @@ export default function App() {
     switch (activeTab) {
       case 'dashboard':
       case 'assistant':
-        return <Dashboard key={`${user?.id}-${refreshKey}`} onNavigate={setActiveTab} />;
+        return (
+          <Dashboard
+            key={`${user?.id}-${refreshKey}`}
+            onNavigate={handleSelectTab}
+            externalVideoId={navSelectedVideoId}
+            externalQuestion={navQuestion}
+          />
+        );
       case 'upload':
         return <UploadPage key={user?.id} onUploadComplete={handleUploadComplete} />;
       case 'youtube':
         return <YouTubePage key={user?.id} onVideoAdded={handleUploadComplete} />;
       case 'notes':
-        return <StudyNotesPage key={user?.id} onSelectTab={setActiveTab} />;
+        return <StudyNotesPage key={user?.id} onSelectTab={handleSelectTab} />;
       case 'quiz':
-        return <QuizPage key={user?.id} onSelectTab={setActiveTab} />;
+        return <QuizPage key={user?.id} onSelectTab={handleSelectTab} />;
       case 'history':
-        return <HistoryPage key={user?.id} onSelectTab={setActiveTab} />;
+        return <HistoryPage key={user?.id} onSelectTab={handleSelectTab} />;
       case 'settings':
-        return <SettingsPage key={user?.id} onSelectTab={setActiveTab} />;
+        return <SettingsPage key={user?.id} onSelectTab={handleSelectTab} />;
       default:
         return (
           <div className="p-10 text-center text-slate-400">
@@ -82,19 +100,45 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex">
-      {/* Left Sidebar */}
-      <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
+    /* Root: full viewport height, no page-level overflow */
+    <div className="h-screen bg-[#0b0f19] text-slate-100 flex overflow-hidden">
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Navigation with live user info & logout */}
-        <TopNav searchQuery={searchQuery} onSearchChange={setSearchQuery} onSelectTab={setActiveTab} />
+      {/* ── Mobile sidebar overlay backdrop ── */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
 
-        {/* Pages */}
-        <main className="flex-1 overflow-y-auto">
+      {/* ── Left Sidebar ── */}
+      {/* Desktop: always visible. Mobile: slide-in drawer over content. */}
+      <div className={`
+        fixed inset-y-0 left-0 z-40 lg:static lg:z-auto
+        transform transition-transform duration-200 ease-in-out
+        ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
+      `}>
+        <Sidebar activeTab={activeTab} onSelectTab={handleSelectTab} />
+      </div>
+
+      {/* ── Main Content Column ── */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+
+        {/* Sticky top navigation */}
+        <TopNav
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSelectTab={handleSelectTab}
+          onSelectVideo={setNavSelectedVideoId}
+          onAskQuestion={handleAskFromNav}
+          onMenuToggle={() => setSidebarOpen((v) => !v)}
+        />
+
+        {/* Scrollable page area — single scroll container for the whole app */}
+        <main className="flex-1 overflow-y-auto overflow-x-hidden">
           {renderPage()}
         </main>
+
       </div>
     </div>
   );

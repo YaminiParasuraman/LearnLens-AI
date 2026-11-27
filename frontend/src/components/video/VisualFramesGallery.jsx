@@ -1,16 +1,17 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Film,
   Play,
   Clock,
   FileText,
-  Loader2,
   AlertCircle,
-  Eye,
   Search,
   Sparkles,
   Maximize2,
-  X
+  X,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 
 export default function VisualFramesGallery({
@@ -18,11 +19,29 @@ export default function VisualFramesGallery({
   status = 'Completed',
   errorMessage = null,
   currentPlaybackTime = 0,
-  onSeekTimestamp
+  onSeekTimestamp,
+  showOcrText = true
 }) {
   const [filterQuery, setFilterQuery] = useState('');
+  const [ocrOnly, setOcrOnly] = useState(false);
+  const [sortAsc, setSortAsc] = useState(true);
+  const [expandedOcr, setExpandedOcr] = useState({});
   const [selectedFrameModal, setSelectedFrameModal] = useState(null);
   const [loadedImages, setLoadedImages] = useState({});
+
+  useEffect(() => {
+    if (!selectedFrameModal) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setSelectedFrameModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedFrameModal]);
+
+  const toggleOcrExpand = (e, frameId) => {
+    e.stopPropagation();
+    setExpandedOcr((prev) => ({ ...prev, [frameId]: !prev[frameId] }));
+  };
 
   const handleImageLoaded = (frameId) => {
     setLoadedImages((prev) => ({ ...prev, [frameId]: true }));
@@ -31,15 +50,18 @@ export default function VisualFramesGallery({
   const isProcessing = status === 'Processing' || status === 'Uploaded';
   const isFailed = status === 'Failed';
 
-  // Filter frames by OCR text or timestamp
-  const filteredFrames = frames.filter((f) => {
-    if (!filterQuery.trim()) return true;
-    const q = filterQuery.toLowerCase();
-    const matchOcr = f.ocr_text && f.ocr_text.toLowerCase().includes(q);
-    const matchTime = f.timestamp_formatted && f.timestamp_formatted.toLowerCase().includes(q);
-    const matchDesc = f.visual_description && f.visual_description.toLowerCase().includes(q);
-    return matchOcr || matchTime || matchDesc;
-  });
+  // Filter and sort frames by timestamp
+  const filteredFrames = frames
+    .filter((f) => {
+      if (ocrOnly && !(f.ocr_text && f.ocr_text.trim())) return false;
+      if (!filterQuery.trim()) return true;
+      const q = filterQuery.toLowerCase();
+      const matchOcr = f.ocr_text && f.ocr_text.toLowerCase().includes(q);
+      const matchTime = f.timestamp_formatted && f.timestamp_formatted.toLowerCase().includes(q);
+      const matchDesc = f.visual_description && f.visual_description.toLowerCase().includes(q);
+      return matchOcr || matchTime || matchDesc;
+    })
+    .sort((a, b) => (sortAsc ? a.timestamp - b.timestamp : b.timestamp - a.timestamp));
 
   const framesWithOcrCount = frames.filter((f) => f.ocr_text && f.ocr_text.trim()).length;
 
@@ -57,7 +79,7 @@ export default function VisualFramesGallery({
           <span className="text-[11px] text-purple-300 font-mono bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded-full">
             {frames.length}
           </span>
-          {framesWithOcrCount > 0 && (
+          {showOcrText && framesWithOcrCount > 0 && (
             <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-amber-300 font-medium bg-amber-950/50 border border-amber-800/50 px-2 py-0.5 rounded-full">
               <FileText className="w-2.5 h-2.5 text-amber-400" />
               {framesWithOcrCount} with OCR text
@@ -65,26 +87,52 @@ export default function VisualFramesGallery({
           )}
         </div>
 
-        {/* Search / Filter Input */}
+        {/* Search & Controls */}
         {frames.length > 0 && (
-          <div className="relative w-full sm:w-48">
-            <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-2" />
-            <input
-              type="text"
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder="Search slides or OCR..."
-              className="w-full bg-slate-900/90 border border-slate-800 text-[11px] text-slate-200 placeholder-slate-500 rounded-lg pl-7 pr-3 py-1 focus:outline-none focus:border-purple-500 transition-colors"
-            />
-            {filterQuery && (
+          <div className="flex flex-wrap items-center gap-2">
+            {showOcrText && framesWithOcrCount > 0 && (
               <button
                 type="button"
-                onClick={() => setFilterQuery('')}
-                className="absolute right-2 top-1.5 text-slate-500 hover:text-slate-300 text-xs"
+                onClick={() => setOcrOnly((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                  ocrOnly
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                    : 'bg-slate-900/90 text-slate-400 border-slate-800 hover:text-slate-200'
+                }`}
               >
-                ×
+                <FileText className="w-3 h-3" />
+                <span>With OCR</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setSortAsc((v) => !v)}
+              title={sortAsc ? 'Sorted oldest first' : 'Sorted newest first'}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-900/90 text-slate-400 border border-slate-800 hover:text-slate-200 transition cursor-pointer"
+            >
+              <ArrowUpDown className="w-3 h-3" />
+              <span>{sortAsc ? '00:00 ↑' : '00:00 ↓'}</span>
+            </button>
+            <div className="relative w-full sm:w-44">
+              <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-2" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Search slides or OCR..."
+                className="w-full bg-slate-900/90 border border-slate-800 text-[11px] text-slate-200 placeholder-slate-500 rounded-lg pl-7 pr-6 py-1 focus:outline-none focus:border-purple-500 transition-colors"
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFilterQuery('')}
+                  aria-label="Clear frame search"
+                  className="absolute right-2 top-1.5 text-slate-500 hover:text-slate-300 text-xs cursor-pointer"
+                >
+                  ×
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -135,7 +183,7 @@ export default function VisualFramesGallery({
         </div>
       ) : (
         /* Responsive Mobile-Friendly Frame Grid (1 col on small phones, 2 on tablet/desktop) */
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800 max-h-[380px]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {filteredFrames.map((frame) => {
             const isCurrent =
               currentPlaybackTime >= frame.timestamp &&
@@ -223,23 +271,46 @@ export default function VisualFramesGallery({
                       <Clock className="w-3 h-3 text-purple-400" />
                       <span>{frame.timestamp_formatted}</span>
                     </div>
-                    {hasOcr ? (
+                    {showOcrText && (hasOcr ? (
                       <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wider text-amber-400 bg-amber-950/60 border border-amber-800/40 px-1.5 py-0.5 rounded">
                         <FileText className="w-2.5 h-2.5" />
                         OCR Text
                       </span>
                     ) : (
                       <span className="text-[10px] text-slate-500">No text</span>
-                    )}
+                    ))}
                   </div>
 
-                  {/* OCR Text Display (Monospace snippet) */}
-                  {hasOcr && (
+                  {/* OCR Text Display (Expandable) */}
+                  {showOcrText && hasOcr && (
                     <div className="bg-[#141b2d] border border-amber-900/30 rounded-lg p-2 space-y-1">
                       <div className="flex items-center justify-between text-[9px] text-amber-400/90 font-semibold uppercase tracking-wider">
                         <span>Detected Slide Text</span>
+                        {frame.ocr_text.length > 90 && (
+                          <button
+                            type="button"
+                            onClick={(e) => toggleOcrExpand(e, frame.id)}
+                            className="inline-flex items-center gap-0.5 text-amber-300 hover:text-white normal-case font-medium cursor-pointer"
+                          >
+                            {expandedOcr[frame.id] ? (
+                              <>
+                                <span>Less</span>
+                                <ChevronUp className="w-2.5 h-2.5" />
+                              </>
+                            ) : (
+                              <>
+                                <span>Expand</span>
+                                <ChevronDown className="w-2.5 h-2.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
-                      <p className="text-[10px] font-mono text-slate-300 leading-snug line-clamp-2 select-text">
+                      <p
+                        className={`text-[10px] font-mono text-slate-300 leading-snug select-text whitespace-pre-wrap break-words ${
+                          expandedOcr[frame.id] ? '' : 'line-clamp-2'
+                        }`}
+                      >
                         {frame.ocr_text}
                       </p>
                     </div>
@@ -261,6 +332,9 @@ export default function VisualFramesGallery({
       {/* Modal / Lightbox for Full-Resolution Frame Preview */}
       {selectedFrameModal && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Slide Preview Frame ${selectedFrameModal.frame_index}`}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
           onClick={() => setSelectedFrameModal(null)}
         >

@@ -15,8 +15,8 @@ import {
   Image as ImageIcon,
   Code2,
   BookOpen,
-  ListOrdered,
-  Maximize2
+  Search,
+  X
 } from 'lucide-react';
 import { fetchVideos, fetchVideoNotes, generateNotes, downloadNotes } from '../services/api';
 import { parseTimestamp } from '../utils/formatters';
@@ -181,8 +181,9 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedCodeId, setCopiedCodeId] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
+  const [notesSearch, setNotesSearch] = useState('');
   const [collapsedSections, setCollapsedSections] = useState({});
   const [error, setError] = useState(null);
 
@@ -274,11 +275,11 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
     setCollapsedSections(newState);
   };
 
-  const handleCopyCode = (codeText) => {
+  const handleCopyCode = (noteId, codeText) => {
     if (!codeText) return;
     navigator.clipboard.writeText(codeText);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
+    setCopiedCodeId(noteId);
+    setTimeout(() => setCopiedCodeId(null), 2000);
   };
 
   const selectedVideo = videos.find((v) => v.id === selectedVideoId);
@@ -296,12 +297,23 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
     { id: 'summary', label: 'H. Summary' }
   ];
 
-  const filteredNotes = activeFilter === 'All'
-    ? notes
-    : notes.filter((n) => n.section_key === activeFilter || n.title.toLowerCase().includes(activeFilter.replace('_', ' ')));
+  const filteredNotes = notes.filter((n) => {
+    const matchesTab =
+      activeFilter === 'All' ||
+      n.section_key === activeFilter ||
+      n.title.toLowerCase().includes(activeFilter.replace('_', ' '));
+    if (!matchesTab) return false;
+    if (!notesSearch.trim()) return true;
+    const q = notesSearch.toLowerCase();
+    return (
+      (n.title && n.title.toLowerCase().includes(q)) ||
+      (n.description && n.description.toLowerCase().includes(q)) ||
+      (n.code_snippet && n.code_snippet.toLowerCase().includes(q))
+    );
+  });
 
   return (
-    <div className="p-6 max-w-[1400px] mx-auto space-y-6 print-area">
+    <div className="p-4 md:p-6 max-w-[1400px] mx-auto space-y-6 print-area">
       {/* Top Banner (Hidden when printing PDF) */}
       <div className="no-print flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-lg">
         <div className="flex items-center gap-3">
@@ -332,7 +344,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
             <select
               value={selectedVideoId || ''}
               onChange={(e) => setSelectedVideoId(Number(e.target.value))}
-              className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500"
+              className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500 max-w-full"
             >
               {videos.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -394,18 +406,18 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
         </div>
       )}
 
-      {/* Filter Tabs & Expand All Button */}
+      {/* Filter Tabs, Search & Expand/Collapse All */}
       {notes.length > 0 && (
-        <div className="no-print flex items-center justify-between gap-3 overflow-x-auto pb-1">
-          <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {filterTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                   activeFilter === tab.id
-                    ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-indigo-600/20'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-[#121827] text-slate-400 hover:text-slate-200 border border-slate-800/80 hover:bg-slate-800/60'
                 }`}
               >
@@ -414,13 +426,37 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={toggleAllSections}
-            className="text-xs text-slate-400 hover:text-slate-200 whitespace-nowrap px-2.5 py-1 rounded-lg border border-slate-800 hover:bg-slate-800/80 transition shrink-0"
-          >
-            {notes.every((n) => collapsedSections[n.id]) ? 'Expand All' : 'Collapse All'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+              <input
+                type="text"
+                value={notesSearch}
+                onChange={(e) => setNotesSearch(e.target.value)}
+                placeholder="Search notes..."
+                aria-label="Search within study notes"
+                className="bg-[#121827] border border-slate-800 text-xs text-slate-200 placeholder-slate-500 rounded-xl pl-8 pr-7 py-1.5 w-40 sm:w-44 focus:outline-none focus:border-indigo-500 transition"
+              />
+              {notesSearch && (
+                <button
+                  type="button"
+                  onClick={() => setNotesSearch('')}
+                  aria-label="Clear notes search"
+                  className="absolute right-2 top-1.5 text-slate-500 hover:text-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleAllSections}
+              className="text-xs text-slate-400 hover:text-slate-200 whitespace-nowrap px-2.5 py-1.5 rounded-xl border border-slate-800 hover:bg-slate-800/80 transition shrink-0 cursor-pointer"
+            >
+              {notes.every((n) => collapsedSections[n.id]) ? 'Expand All' : 'Collapse All'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -551,16 +587,16 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
                             </div>
                             <span className="text-[11px] font-mono text-cyan-400 font-medium ml-2">
-                              Python Program Example
+                              Lecture Code Example
                             </span>
                           </div>
 
                           <button
                             type="button"
-                            onClick={() => handleCopyCode(note.code_snippet)}
-                            className="no-print text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-800 transition"
+                            onClick={() => handleCopyCode(note.id, note.code_snippet)}
+                            className="no-print text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-slate-800 transition cursor-pointer"
                           >
-                            {copiedCode ? (
+                            {copiedCodeId === note.id ? (
                               <>
                                 <Check className="w-3 h-3 text-emerald-400" />
                                 <span className="text-emerald-400">Copied!</span>

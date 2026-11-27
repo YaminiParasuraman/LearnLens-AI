@@ -147,9 +147,15 @@ export async function clearUserChatHistory() {
 // ─── Videos ─────────────────────────────────────────────
 
 export async function fetchVideos() {
+  const headers = getAuthHeader();
+  if (!headers.Authorization) return [];
   const res = await fetch(`${API_BASE}/videos`, {
-    headers: { ...getAuthHeader() }
+    headers
   });
+  if (res.status === 401) {
+    localStorage.removeItem('learnlens_token');
+    return [];
+  }
   if (!res.ok) throw new Error('Failed to fetch videos');
   return res.json();
 }
@@ -176,6 +182,18 @@ export async function fetchVideoStatus(videoId) {
     headers: { ...getAuthHeader() }
   });
   if (!res.ok) throw new Error('Failed to fetch video status');
+  return res.json();
+}
+
+export async function retryVideoProcessing(videoId) {
+  const res = await fetch(`${API_BASE}/videos/${videoId}/retry`, {
+    method: 'POST',
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to retry processing' }));
+    throw new Error(err.detail || 'Failed to retry processing');
+  }
   return res.json();
 }
 
@@ -397,6 +415,21 @@ export async function sendChatMessage({ video_id, question, top_k = 3, conversat
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Chat request failed' }));
     throw new Error(err.detail || 'Chat request failed');
+  }
+  return res.json();
+}
+
+// ─── Search ─────────────────────────────────────────────
+
+export async function searchContent(query) {
+  const q = encodeURIComponent((query || '').trim());
+  if (!q) return { results: [] };
+  const res = await fetch(`${API_BASE}/search?q=${q}`, {
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Search failed' }));
+    throw new Error(err.detail || 'Search failed');
   }
   return res.json();
 }

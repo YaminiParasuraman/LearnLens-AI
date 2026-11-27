@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Trophy,
   ArrowLeft,
@@ -25,6 +25,7 @@ export default function QuizPage({ onSelectTab }) {
   const [generating, setGenerating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const topRef = useRef(null);
 
   // Load videos
   useEffect(() => {
@@ -100,7 +101,7 @@ export default function QuizPage({ onSelectTab }) {
       }));
       const res = await submitQuizAnswers(selectedVideoId, answersPayload);
       setSubmissionResult(res);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      topRef.current?.scrollIntoView({ behavior: 'smooth' });
     } catch (err) {
       setError(err.message || 'Failed to submit quiz');
     } finally {
@@ -111,14 +112,14 @@ export default function QuizPage({ onSelectTab }) {
   const handleRetake = () => {
     setSelectedAnswers({});
     setSubmissionResult(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    topRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
   const selectedVideo = videos.find((v) => v.id === selectedVideoId);
   const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
 
   return (
-    <div className="p-6 max-w-[1200px] mx-auto space-y-6">
+    <div ref={topRef} className="p-4 md:p-6 max-w-[1200px] mx-auto space-y-6">
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-lg">
         <div className="flex items-center gap-3">
@@ -136,7 +137,7 @@ export default function QuizPage({ onSelectTab }) {
               <h2 className="text-lg font-bold text-white tracking-wide">Lecture Quiz Generator</h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              4-option multiple choice questions strictly grounded in lecture content with instant scoring.
+              Test your understanding with AI-generated questions grounded in your lecture.
             </p>
           </div>
         </div>
@@ -147,7 +148,7 @@ export default function QuizPage({ onSelectTab }) {
             <select
               value={selectedVideoId || ''}
               onChange={(e) => setSelectedVideoId(Number(e.target.value))}
-              className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500"
+              className="bg-[#151c30] border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 outline-none focus:border-indigo-500 max-w-full"
             >
               {videos.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -161,7 +162,7 @@ export default function QuizPage({ onSelectTab }) {
             type="button"
             onClick={handleGenerate}
             disabled={generating || !selectedVideoId}
-            className="px-3.5 py-2 bg-gradient-to-r from-amber-600 via-orange-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-amber-600/30 transition disabled:opacity-50 inline-flex items-center gap-1.5"
+            className="h-9 px-3.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl shadow-sm transition disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
           >
             {generating ? (
               <>
@@ -275,6 +276,30 @@ export default function QuizPage({ onSelectTab }) {
         </div>
       ) : (
         <div className="space-y-5">
+          {/* Quiz Overview Bar */}
+          <div className="bg-[#121827] border border-slate-800/80 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-slate-300">
+              <span className="font-semibold text-white">{quizzes.length} Questions</span>
+              {selectedVideo?.title && (
+                <span className="text-slate-400 truncate max-w-xs">&bull; {selectedVideo.title}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span className="text-slate-400">
+                {answeredCount}/{quizzes.length} answered
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  submissionResult
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {submissionResult ? 'Completed' : 'In Progress'}
+              </span>
+            </div>
+          </div>
+
           {quizzes.map((quiz, qIdx) => {
             const evalResult = submissionResult?.results?.find((r) => r.quiz_id === quiz.id);
 
@@ -385,7 +410,7 @@ export default function QuizPage({ onSelectTab }) {
                           >
                             {optId}
                           </span>
-                          <span className="text-xs leading-snug">{opt.text}</span>
+                          <span className="text-xs leading-snug break-words min-w-0">{opt.text}</span>
                         </div>
                         {feedbackIcon}
                       </button>

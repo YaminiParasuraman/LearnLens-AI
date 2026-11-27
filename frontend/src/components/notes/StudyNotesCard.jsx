@@ -81,7 +81,7 @@ export default function StudyNotesCard({ videoId, onSeekTimestamp, onViewAll }) 
   };
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between">
+    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full">
       {/* Header */}
       <div>
         <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
@@ -98,28 +98,12 @@ export default function StudyNotesCard({ videoId, onSeekTimestamp, onViewAll }) 
           </div>
 
           <div className="flex items-center gap-2">
-            {notes.length > 0 && (
-              <button
-                type="button"
-                onClick={handleDownload}
-                disabled={downloading}
-                title="Download notes as Markdown"
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
-              >
-                {downloading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={onViewAll}
-              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition"
+              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition cursor-pointer"
             >
-              <span>View All</span>
+              <span>View Notes</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -138,31 +122,65 @@ export default function StudyNotesCard({ videoId, onSeekTimestamp, onViewAll }) 
             Loading study notes...
           </div>
         ) : notes.length === 0 ? (
-          <div className="py-6 text-center">
-            <p className="text-xs text-slate-400 mb-3">
-              No study notes generated yet for this video lecture.
+          <div className="py-5 space-y-3">
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Generate structured, exam-ready study notes grounded in this lecture:
             </p>
+            <ul className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300">
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-400 shrink-0" />
+                Key concepts
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                Definitions
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0" />
+                Important points
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
+                Diagrams &amp; code
+              </li>
+              <li className="flex items-center gap-1.5 col-span-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-400 shrink-0" />
+                Source timestamps
+              </li>
+            </ul>
             <button
               type="button"
               onClick={handleGenerate}
               disabled={generating || !videoId}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-indigo-600/30 transition disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-indigo-600/30 transition disabled:opacity-50 cursor-pointer"
             >
               {generating ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Synthesizing Notes...
+                  Generating Notes...
                 </>
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  Generate 8-Part Notes
+                  Generate Notes
                 </>
               )}
             </button>
           </div>
         ) : (
-          <div className="mt-3 space-y-2 max-h-[260px] overflow-y-auto pr-1">
+          <div className="mt-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px] px-1">
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Notes available
+              </span>
+              {notes[0]?.created_at && (
+                <span className="text-slate-500">
+                  {new Date(notes[0].created_at).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+            <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
             {notes.map((note) => {
               const badgeStyle = SECTION_BADGES[note.title] || 'bg-slate-800 text-slate-300 border-slate-700';
               return (
@@ -205,6 +223,7 @@ export default function StudyNotesCard({ videoId, onSeekTimestamp, onViewAll }) 
                 </div>
               );
             })}
+            </div>
           </div>
         )}
       </div>

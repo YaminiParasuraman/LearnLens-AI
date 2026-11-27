@@ -85,17 +85,43 @@ def extract_audio(video_path: Path, output_audio_path: Path) -> bool:
     return result.returncode == 0 and output_audio_path.exists() and output_audio_path.stat().st_size > 0
 
 
+def _compute_tiny_thumb(image_path: Path):
+    """Return a tiny 16x16 grayscale vector for lightweight near-duplicate detection (256 bytes)."""
+    try:
+        from PIL import Image
+        with Image.open(image_path) as img:
+            thumb = img.convert("L").resize((16, 16))
+            return list(thumb.getdata())
+    except Exception:
+        return None
+
+
+def _frame_similarity(v1: List[int], v2: List[int]) -> float:
+    """Normalized L1 similarity in [0.0, 1.0] between two 16x16 grayscale thumbnails."""
+    if not v1 or not v2 or len(v1) != len(v2):
+        return 0.0
+    diff = sum(abs(a - b) for a, b in zip(v1, v2))
+    return 1.0 - (diff / (len(v1) * 255.0))
+
+
 def extract_frames(
     video_path: Path,
     output_dir: Path,
-    interval_seconds: int = 10,
-    max_width: int = 640
+    interval_seconds: Optional[int] = None,
+    max_width: Optional[int] = None,
+    dedup_threshold: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Extracts one video frame every `interval_seconds` (default: 10s).
-    Resizes each frame to a maximum width of `max_width` (640px) while preserving aspect ratio.
-    Saves frame files to disk and returns a list of frame metadata with timestamps.
+    Extracts one video frame every `interval_seconds` (default: 15s from settings).
+    Resizes each frame to `max_width` (default: 640px) while preserving aspect ratio.
+    Performs lightweight near-duplicate detection so static slides aren't duplicated,
+    while preserving the exact timestamp of every kept frame.
     """
+    from app.core.config import settings
+    interval_seconds = max(1, interval_seconds if interval_seconds is not None else settings.FRAME_INTERVAL_SECONDS)
+    max_width = max_width if max_width is not None else settings.FRAME_MAX_WIDTH
+    dedup_threshold = dedup_threshold if dedup_threshold is not None else settings.FRAME_DEDUP_THRESHOLD
+
     ffmpeg_bin = get_ffmpeg_binary()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -110,19 +136,29 @@ def extract_frames(
         "-y",
         "-i", str(video_path),
         "-vf", vf_filter,
-        "-q:v", "3",            # high quality JPEG
+        "-q:v", "4",            # balanced quality & compact JPEG size
         str(frame_pattern)
     ]
 
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     
     frames_metadata = []
+    prev_thumb = None
+    kept_idx = 0
     # Collect generated frames in sorted order
     extracted_files = sorted(output_dir.glob("frame_*.jpg"))
     for idx, frame_file in enumerate(extracted_files):
         timestamp = float(idx * interval_seconds)
+        curr_thumb = _compute_tiny_thumb(frame_file)
+        if prev_thumb is not None and curr_thumb is not None:
+            if _frame_similarity(prev_thumb, curr_thumb) >= dedup_threshold:
+                frame_file.unlink(missing_ok=True)
+                continue
+
+        prev_thumb = curr_thumb
+        kept_idx += 1
         frames_metadata.append({
-            "frame_index": idx + 1,
+            "frame_index": kept_idx,
             "timestamp": timestamp,
             "timestamp_formatted": format_seconds(timestamp),
             "filename": frame_file.name,

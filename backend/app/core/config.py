@@ -9,6 +9,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 class Settings(BaseSettings):
+    BASE_DIR: Path = BASE_DIR
     APP_NAME: str = "Video RAG Learning Assistant Backend"
     DEBUG: bool = True
     PORT: int = 8000
@@ -28,6 +29,21 @@ class Settings(BaseSettings):
     
     # Cloud AI API Key (Gemini)
     GEMINI_API_KEY: str = ""
+
+    # Local Faster-Whisper STT (CPU INT8 for 8 GB RAM)
+    USE_LOCAL_FASTER_WHISPER: bool = True
+    WHISPER_MODEL_SIZE: str = "small"       # "small" (default) or "base" (faster)
+    WHISPER_DEVICE: str = "cpu"
+    WHISPER_COMPUTE_TYPE: str = "int8"
+    WHISPER_CPU_THREADS: int = 4
+
+    # Frame Extraction (configurable sampling & lightweight deduplication)
+    FRAME_INTERVAL_SECONDS: int = 15
+    FRAME_MAX_WIDTH: int = 640
+    FRAME_DEDUP_THRESHOLD: float = 0.985
+
+    # Embedding & RAG Indexing
+    EMBEDDING_BATCH_SIZE: int = 32
     
     # JWT Authentication
     SECRET_KEY: str = "learnlens-ai-secret-key-change-this-in-production-2024"

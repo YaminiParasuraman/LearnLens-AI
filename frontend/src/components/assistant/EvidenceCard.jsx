@@ -21,7 +21,7 @@ export default function EvidenceCard({ evidence, onSeek }) {
   const hasVisual = Boolean(evidence.visualEvidence?.imageUrl);
 
   return (
-    <div className="bg-[#0e1628] border border-blue-500/30 rounded-xl p-3.5 shadow-sm space-y-3">
+    <div className="bg-[#0e1628] border border-slate-700/80 rounded-xl p-3.5 shadow-sm space-y-3 min-w-0">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
         <div className="flex items-center gap-2 text-emerald-400 font-semibold text-xs tracking-wide">
@@ -58,12 +58,18 @@ export default function EvidenceCard({ evidence, onSeek }) {
         )}
 
         {/* Details Column */}
-        <div className="flex-1 space-y-2.5 w-full">
+        <div className="flex-1 space-y-2.5 w-full min-w-0">
           {/* Timestamp Pill */}
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-950/70 text-emerald-400 border border-emerald-800/50">
-            <Clock className="w-3 h-3" />
+            <Clock className="w-3 h-3 shrink-0" />
             <span>Timestamp: {evidence.timeRange}</span>
           </div>
+
+          {evidence.summary && (
+            <p className="text-xs text-slate-300 leading-relaxed break-words line-clamp-3">
+              {evidence.summary}
+            </p>
+          )}
 
 
           {/* View in Video Button (Requirement 8 & 9) */}

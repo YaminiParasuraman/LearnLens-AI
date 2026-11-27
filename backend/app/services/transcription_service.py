@@ -63,6 +63,59 @@ class CloudTranscriptionService:
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY)
         self.groq_api_key = os.getenv("GROQ_API_KEY", "")
         self.openai_api_key = os.getenv("OPENAI_API_KEY", "")
+        self._whisper_model = None
+        self._whisper_lock = __import__("threading").Lock()
+
+    def _get_faster_whisper_model(self):
+        """Lazy-load and cache Faster-Whisper model (CPU INT8) so it is reused across all videos."""
+        if self._whisper_model is not None:
+            return self._whisper_model
+        with self._whisper_lock:
+            if self._whisper_model is not None:
+                return self._whisper_model
+            from faster_whisper import WhisperModel
+            model_size = os.getenv("WHISPER_MODEL_SIZE", settings.WHISPER_MODEL_SIZE)
+            device = os.getenv("WHISPER_DEVICE", settings.WHISPER_DEVICE)
+            compute_type = os.getenv("WHISPER_COMPUTE_TYPE", settings.WHISPER_COMPUTE_TYPE)
+            cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", settings.WHISPER_CPU_THREADS))
+            logger.info(
+                f"Loading Faster-Whisper model='{model_size}' (device={device}, compute_type={compute_type}, threads={cpu_threads})..."
+            )
+            self._whisper_model = WhisperModel(
+                model_size,
+                device=device,
+                compute_type=compute_type,
+                cpu_threads=cpu_threads,
+            )
+            return self._whisper_model
+
+    def _transcribe_with_faster_whisper(self, audio_path: Path) -> List[Dict[str, Any]]:
+        """Transcribe 16kHz mono WAV using cached Faster-Whisper model with VAD filtering."""
+        import time as _t
+        t0 = _t.perf_counter()
+        model = self._get_faster_whisper_model()
+        segments_iter, info = model.transcribe(
+            str(audio_path),
+            beam_size=1,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+        )
+        results: List[Dict[str, Any]] = []
+        for idx, seg in enumerate(segments_iter):
+            text = (seg.text or "").strip()
+            if not text:
+                continue
+            results.append({
+                "segment_id": f"#{idx + 100}",
+                "start_time": round(float(seg.start), 2),
+                "end_time": round(float(seg.end), 2),
+                "text": text,
+            })
+        elapsed = _t.perf_counter() - t0
+        logger.info(
+            f"Faster-Whisper transcribed {len(results)} segments (lang={getattr(info, 'language', 'en')}) in {elapsed:.2f}s"
+        )
+        return results
 
     def is_cloud_configured(self) -> bool:
         """Checks if any supported cloud speech-to-text API is configured."""
@@ -95,7 +148,16 @@ class CloudTranscriptionService:
         if duration is None or duration <= 0:
             duration = get_video_duration(audio_path) or 60.0
 
-        # If no cloud credentials configured, return realistic structured fallback
+        # 1. Prefer local Faster-Whisper (CPU INT8, cached singleton model)
+        if getattr(settings, "USE_LOCAL_FASTER_WHISPER", True):
+            try:
+                fw_segments = self._transcribe_with_faster_whisper(audio_path)
+                if fw_segments:
+                    return fw_segments
+            except Exception as fw_err:
+                logger.warning(f"Faster-Whisper transcription failed ({fw_err}); falling back to cloud/mock STT.")
+
+        # 2. If no cloud credentials configured, return realistic structured fallback
         if not self.is_cloud_configured():
             logger.info("No cloud STT API key configured (GEMINI_API_KEY/GROQ_API_KEY). Using fallback mock transcription.")
             return generate_fallback_mock_transcripts(video_title, duration)

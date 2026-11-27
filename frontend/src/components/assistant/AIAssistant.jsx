@@ -19,32 +19,68 @@ const DEFAULT_WELCOME_MESSAGE = {
   foundInLecture: true
 };
 
-export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessageSent }) {
+export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessageSent, externalQuestion = null }) {
   const [messages, setMessages] = useState([DEFAULT_WELCOME_MESSAGE]);
   const [inputPrompt, setInputPrompt] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [conversationId, setConversationId] = useState(null);
   const messageEndRef = useRef(null);
+  const scrollContainerRef = useRef(null);
+  const isNearBottomRef = useRef(true);
   const textareaRef = useRef(null);
 
-  // Auto-scroll message list when messages change or while loading
-  const scrollToBottom = () => {
-    messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const handleMessagesScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 80;
+  };
+
+  // Auto-scroll only if user is near the bottom
+  const scrollToBottom = (force = false) => {
+    if (force || isNearBottomRef.current) {
+      messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   };
 
   useEffect(() => {
     scrollToBottom();
   }, [messages, isLoading]);
 
+  // Auto-resize textarea based on content
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [inputPrompt]);
+
+  // Handle questions submitted from TopNav search bar
+  useEffect(() => {
+    if (externalQuestion?.text && !isLoading) {
+      setInputPrompt(externalQuestion.text);
+      setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 50);
+    }
+  }, [externalQuestion]);
+
   // Load previous conversation history for this video on mount or when videoId changes
   useEffect(() => {
+    if (!videoId) {
+      setConversationId(null);
+      setMessages([DEFAULT_WELCOME_MESSAGE]);
+      setIsHistoryLoading(false);
+      return;
+    }
+
     let isCancelled = false;
 
     async function loadHistory() {
       setIsHistoryLoading(true);
       try {
-        const convs = await fetchConversations(videoId ? Number(videoId) : null);
+        const convs = await fetchConversations(Number(videoId));
         if (isCancelled) return;
 
         if (convs && convs.length > 0) {
@@ -140,6 +176,7 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
     };
 
     setMessages((prev) => [...prev, userMsg]);
+    isNearBottomRef.current = true;
     setIsLoading(true);
 
     try {
@@ -216,9 +253,9 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
   };
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full min-h-[520px]">
+    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full">
       {/* Top Header */}
-      <div>
+      <div className="flex flex-col flex-1 min-h-0">
         <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
           <div className="flex items-center gap-2.5">
             <div className="w-7 h-7 rounded-lg bg-indigo-600/30 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
@@ -245,7 +282,11 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
         </div>
 
         {/* Message Thread */}
-        <div className="mt-4 space-y-4 max-h-[440px] overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleMessagesScroll}
+          className="mt-4 space-y-4 flex-1 min-h-0 max-h-[520px] overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-slate-800"
+        >
           {/* History loading spinner */}
           {isHistoryLoading && (
             <div className="flex items-center justify-center py-6 text-xs text-indigo-400 gap-2">
@@ -335,6 +376,7 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
                         onClick={() => onSeekTimestamp && onSeekTimestamp(s.start_time)}
                         className="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition font-mono"
                         title={`Jump to ${s.timestamp}`}
+                        aria-label={`Jump to ${s.timestamp}`}
                       >
                         [{s.timestamp}]
                       </button>
@@ -344,6 +386,29 @@ export default function AIAssistant({ videoId = null, onSeekTimestamp, onMessage
               </div>
             );
           })}
+
+          {/* Suggested Questions when starting a fresh/empty chat */}
+          {!isHistoryLoading && messages.length <= 1 && (
+            <div className="pl-8 flex flex-wrap gap-2">
+              {[
+                'Summarize the main concepts',
+                'What examples were discussed?',
+                'Explain the key definitions'
+              ].map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => {
+                    setInputPrompt(suggestion);
+                    textareaRef.current?.focus();
+                  }}
+                  className="text-[11px] px-3 py-1.5 rounded-xl bg-[#151c30] hover:bg-[#1b243d] text-slate-300 hover:text-white border border-slate-800 hover:border-indigo-500/40 transition cursor-pointer text-left"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Loading indicator */}
           {isLoading && (

@@ -119,7 +119,7 @@ export default function QuizCard({ videoId, onViewAll }) {
   const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between">
+    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full min-h-[280px]">
       {/* Header */}
       <div>
         <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
@@ -155,9 +155,9 @@ export default function QuizCard({ videoId, onViewAll }) {
             <button
               type="button"
               onClick={onViewAll}
-              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition"
+              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition cursor-pointer"
             >
-              <span>View All</span>
+              <span>Start Quiz</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -177,25 +177,43 @@ export default function QuizCard({ videoId, onViewAll }) {
           </div>
         ) : quizzes.length === 0 ? (
           /* Empty state */
-          <div className="py-6 text-center">
-            <p className="text-xs text-slate-400 mb-3">
-              No multiple-choice questions created yet for this lecture.
+          <div className="py-5 space-y-3">
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Test your understanding with AI-generated quizzes from this lecture:
             </p>
+            <ul className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300">
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                Multiple-choice questions
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0" />
+                Four options per question
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                Correct answer explanations
+              </li>
+              <li className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
+                Lecture-based questions
+              </li>
+            </ul>
             <button
               type="button"
               onClick={handleGenerate}
               disabled={generating || !videoId}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-orange-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-amber-600/30 transition disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-orange-600 to-red-600 hover:from-amber-500 hover:to-red-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-amber-600/30 transition disabled:opacity-50 cursor-pointer"
             >
               {generating ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Generating 4-Option MCQs...
+                  Creating Quiz...
                 </>
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  Create Quiz from Lecture
+                  Create Quiz
                 </>
               )}
             </button>
@@ -203,6 +221,18 @@ export default function QuizCard({ videoId, onViewAll }) {
         ) : (
           /* Active Question Carousel */
           <div className="mt-2.5">
+            {/* Availability & Date Bar */}
+            <div className="flex items-center justify-between text-[11px] mb-2 px-0.5">
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Quiz available ({quizzes.length} questions)
+              </span>
+              {quizzes[0]?.created_at && (
+                <span className="text-slate-500">
+                  {new Date(quizzes[0].created_at).toLocaleDateString()}
+                </span>
+              )}
+            </div>
             {/* Stepper bar */}
             <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
               <div className="flex items-center gap-1.5">
