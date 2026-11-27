@@ -1,5 +1,6 @@
 // API service for communicating with the FastAPI backend
-const API_BASE = '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const API_BASE = rawApiUrl ? `${rawApiUrl}/api` : '/api';
 
 function isTokenExpired(token) {
   if (!token || typeof token !== 'string') return true;
