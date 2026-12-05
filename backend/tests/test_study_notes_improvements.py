@@ -163,7 +163,7 @@ def test_notes_generation_still_uses_selected_frame_evidence(monkeypatch):
 
     monkeypatch.setattr(service, "_get_groq_client", lambda: object())
 
-    def generate(prompt, operation, response_validator=None):
+    def generate(prompt, operation, response_validator=None, **kwargs):
         captured_prompt["value"] = prompt
         assert operation == "Study notes"
         assert response_validator(response)

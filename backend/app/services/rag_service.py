@@ -4,15 +4,22 @@ import logging
 import re
 from collections import Counter
 from typing import List, Dict, Any, Optional
-from sqlalchemy import bindparam, update
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.models import Video, Transcript, TranscriptChunk, VideoFrame, Conversation, Message
 from app.services.ai_service import (
     MAX_RETRIEVAL_QUERIES,
     cloud_ai_service,
     is_video_wide_summary_request,
 )
+from app.services.embedding_service import (
+    EMBEDDING_MODEL,
+    deserialize_embedding,
+    embedding_service,
+    serialize_embedding,
+)
+from app.services.local_frame_description import describe_educational_frame
 from app.utils.ffmpeg import format_seconds
 
 logger = logging.getLogger(__name__)
@@ -35,6 +42,25 @@ def cosine_similarity(v1: List[float], v2: List[float]) -> float:
     if norm1 == 0 or norm2 == 0:
         return 0.0
     return dot / (norm1 * norm2)
+
+
+def _frame_embedding_text(frame: VideoFrame) -> str:
+    if frame.visual_description:
+        return frame.visual_description
+    if frame.ocr_text:
+        return f"Educational slide text: {frame.ocr_text.strip()}"
+    return ""
+
+
+def _aggregate_resource_status(statuses: List[str]) -> str:
+    if not statuses:
+        return "skipped"
+    if any(status in ("pending", "processing") for status in statuses):
+        return "processing"
+    failed = sum(status == "failed" for status in statuses)
+    if failed:
+        return "partial" if failed < len(statuses) else "failed"
+    return "ready" if any(status == "ready" for status in statuses) else "skipped"
 
 
 def _retrieval_terms(text: str) -> List[str]:
@@ -87,7 +113,7 @@ class RAGService:
     RAG Service for Video Learning Assistant:
     - Indexes transcript segments into small text chunks with SQLite-persisted embeddings (Requirements 1-5).
     - Performs cosine similarity retrieval to find top-k relevant lecture evidence chunks (Requirement 6 & 12).
-    - Passes evidence to Gemini Cloud API for grounded question answering (Requirement 6).
+    - Passes evidence to Groq for grounded question answering (Requirement 6).
     - Enforces strict grounding: refuses if not in lecture (Requirement 7).
     - Formats all answers with AI explanation, evidence quote, timestamp, video title, and source references (Requirements 8-10).
     - Persists conversation messages in SQLite.
@@ -139,50 +165,95 @@ class RAGService:
     @classmethod
     def index_video_transcripts(cls, video_id: int, db: Session, force: bool = False) -> List[TranscriptChunk]:
         """
-        Extracts transcripts, chunks them, generates batch embeddings,
-        and persists them into SQLite. Reuses existing chunks if already indexed unless force=True.
+        Reuses current model vectors and safely re-embeds legacy or stale chunks.
         """
-        if not force:
-            existing = db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).order_by(TranscriptChunk.chunk_index.asc()).all()
-            if existing:
-                return existing
-
-        # Remove old chunks for this video if re-indexing
-        db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).delete()
-        db.commit()
-
         transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).order_by(Transcript.start_time.asc()).all()
         if not transcripts:
             logger.warning(f"No transcripts found for video {video_id} to index.")
             return []
 
-        # 1. Chunk transcript segments
         chunk_data = cls.chunk_transcripts(transcripts, max_duration_sec=35.0)
         if not chunk_data:
             return []
 
-        # 2. Generate cloud embeddings (Requirement 4)
-        texts_to_embed = [c["text"] for c in chunk_data]
-        embeddings = cloud_ai_service.generate_embeddings(texts_to_embed)
+        existing = (
+            db.query(TranscriptChunk)
+            .filter(TranscriptChunk.video_id == video_id)
+            .order_by(TranscriptChunk.chunk_index.asc())
+            .all()
+        )
+        by_index = {chunk.chunk_index: chunk for chunk in existing}
+        needs_reindex = force or len(existing) != len(chunk_data)
+        if not needs_reindex:
+            for item in chunk_data:
+                row = by_index.get(item["chunk_index"])
+                if (
+                    row is None
+                    or row.text != item["text"]
+                    or deserialize_embedding(row.embedding, row.text) is None
+                ):
+                    needs_reindex = True
+                    break
 
-        # 3. Store in SQLite (Requirement 5)
-        created_chunks = []
-        for c, emb in zip(chunk_data, embeddings):
-            chunk_rec = TranscriptChunk(
-                video_id=video_id,
-                chunk_index=c["chunk_index"],
-                start_time=c["start_time"],
-                end_time=c["end_time"],
-                timestamp_formatted=c["timestamp_formatted"],
-                text=c["text"],
-                embedding=json.dumps(emb)
-            )
-            db.add(chunk_rec)
-            created_chunks.append(chunk_rec)
+        if not needs_reindex:
+            for chunk in existing:
+                chunk.embedding_status = "ready"
+                chunk.embedding_error = None
+        else:
+            try:
+                embeddings = embedding_service.generate_embeddings(
+                    [item["text"] for item in chunk_data]
+                )
+                if len(embeddings) != len(chunk_data):
+                    raise RuntimeError("The embedding model returned an unexpected result count.")
+            except Exception as error:
+                for chunk in existing:
+                    if force or deserialize_embedding(chunk.embedding, chunk.text) is None:
+                        chunk.embedding_status = "failed"
+                        chunk.embedding_error = str(error)
+                video = db.query(Video).filter(Video.id == video_id).first()
+                if video:
+                    video.embedding_status = "failed"
+                    video.embedding_error = str(error)
+                db.commit()
+                raise
 
+            for item, vector in zip(chunk_data, embeddings):
+                row = by_index.get(item["chunk_index"])
+                if row is None:
+                    row = TranscriptChunk(video_id=video_id, chunk_index=item["chunk_index"])
+                    db.add(row)
+                row.start_time = item["start_time"]
+                row.end_time = item["end_time"]
+                row.timestamp_formatted = item["timestamp_formatted"]
+                row.text = item["text"]
+                row.embedding = serialize_embedding(vector, item["text"])
+                row.embedding_status = "ready"
+                row.embedding_error = None
+            current_indices = {item["chunk_index"] for item in chunk_data}
+            for row in existing:
+                if row.chunk_index not in current_indices:
+                    db.delete(row)
+
+        video = db.query(Video).filter(Video.id == video_id).first()
+        if video:
+            video.embedding_status = "ready"
+            video.embedding_error = None
         db.commit()
-        logger.info(f"Indexed {len(created_chunks)} transcript chunks with embeddings for video {video_id}.")
-        return created_chunks
+        result = (
+            db.query(TranscriptChunk)
+            .filter(TranscriptChunk.video_id == video_id)
+            .order_by(TranscriptChunk.chunk_index.asc())
+            .all()
+        )
+        logger.info(
+            "Indexed transcript chunks video_id=%s count=%s model=%s reembedded=%s",
+            video_id,
+            len(result),
+            EMBEDDING_MODEL,
+            needs_reindex,
+        )
+        return result
 
     @classmethod
     def retrieve_relevant_chunks(
@@ -205,14 +276,17 @@ class RAGService:
             .order_by(TranscriptChunk.chunk_index.asc())
             .all()
         )
+        if not existing_chunks or any(
+            deserialize_embedding(chunk.embedding, chunk.text) is None
+            for chunk in existing_chunks
+        ):
+            existing_chunks = cls.index_video_transcripts(video_id, db)
         logger.info(
             "RAG retrieval indexed chunks video_id=%s count=%s embedded=%s",
             video_id,
             len(existing_chunks),
             sum(bool(chunk.embedding) for chunk in existing_chunks),
         )
-        if not existing_chunks:
-            existing_chunks = cls.index_video_transcripts(video_id, db)
         logger.info(
             "RAG retrieval chunks ready video_id=%s total_indexed_chunks=%s",
             video_id,
@@ -253,7 +327,7 @@ class RAGService:
         )
 
         # Batch embedding keeps multi-facet retrieval to one embedding API request.
-        query_embeddings = cloud_ai_service.generate_embeddings(queries)
+        query_embeddings = embedding_service.generate_embeddings(queries)
         if len(query_embeddings) != len(queries):
             logger.warning(
                 "RAG retrieval stopped video_id=%s reason=query_embedding_count_mismatch "
@@ -286,7 +360,7 @@ class RAGService:
         dimension_mismatch_chunks = 0
         for chunk in existing_chunks:
             try:
-                chunk_emb = json.loads(chunk.embedding) if chunk.embedding else []
+                chunk_emb = deserialize_embedding(chunk.embedding, chunk.text)
             except (json.JSONDecodeError, TypeError):
                 logger.warning(
                     "Skipping chunk video_id=%s chunk_id=%s reason=invalid_stored_embedding",
@@ -294,9 +368,7 @@ class RAGService:
                     chunk.id,
                 )
                 continue
-            if not isinstance(chunk_emb, list) or not all(
-                isinstance(value, (int, float)) for value in chunk_emb
-            ):
+            if chunk_emb is None:
                 logger.warning(
                     "Skipping chunk video_id=%s chunk_id=%s reason=malformed_stored_embedding",
                     video_id,
@@ -554,10 +626,13 @@ class RAGService:
         )
 
     @classmethod
-    def index_video_frames(cls, video_id: int, db: Session) -> List[VideoFrame]:
-        """
-        Generates separate visual descriptions and OCR-aware retrieval embeddings.
-        """
+    def index_video_frames(
+        cls,
+        video_id: int,
+        db: Session,
+        retry_failed: bool = False,
+    ) -> List[VideoFrame]:
+        """Create local, OCR-grounded frame descriptions and current-model vectors."""
         frame_records = (
             db.query(VideoFrame)
             .filter(VideoFrame.video_id == video_id)
@@ -569,120 +644,154 @@ class RAGService:
             return []
 
         from pathlib import Path
-        from concurrent.futures import ThreadPoolExecutor
+        from app.services.ocr_service import ocr_service
 
-        frames = [
-            {
-                "id": frame.id,
-                "frame_index": frame.frame_index,
-                "timestamp": frame.timestamp,
-                "filename": frame.filename,
-                "file_path": frame.file_path,
-                "ocr_text": frame.ocr_text,
-                "visual_description": frame.visual_description,
-                "embedding": frame.embedding,
-            }
-            for frame in frame_records
-        ]
-        frames_to_describe = [
-            frame for frame in frames
-            if not frame["visual_description"] and Path(frame["file_path"]).exists()
-        ]
+        for frame in frame_records:
+            frame_path = Path(frame.file_path)
+            if not frame_path.is_file():
+                frame.description_status = "failed"
+                frame.description_error = "The stored frame image is missing."
+                frame.embedding_status = "skipped"
+                frame.embedding_error = None
+                continue
 
-        # 1. Generate visual descriptions in parallel (up to 4 workers)
-        if frames_to_describe:
-            def _describe(frame):
+            if frame.ocr_text and frame.ocr_text.strip():
+                frame.ocr_status = "ready"
+                frame.ocr_error = None
+            elif frame.ocr_status in ("pending", "processing") or (
+                frame.ocr_status == "failed" and retry_failed
+            ):
+                if not ocr_service.is_available:
+                    frame.ocr_status = "skipped"
+                    frame.ocr_error = None
+                else:
+                    frame.ocr_status = "processing"
+                    db.commit()
+                    try:
+                        frame.ocr_text = ocr_service.extract_text_from_frame(
+                            frame_path,
+                            raise_errors=True,
+                        )
+                        frame.ocr_status = "ready" if frame.ocr_text else "skipped"
+                        frame.ocr_error = None
+                    except Exception as error:
+                        frame.ocr_status = "failed"
+                        frame.ocr_error = str(error)
+                        logger.warning(
+                            "OCR failed for video=%s frame_id=%s error_type=%s",
+                            video_id,
+                            frame.id,
+                            type(error).__name__,
+                        )
+
+            if frame.description_status == "failed" and not retry_failed:
+                frame.visual_description = None
+                continue
+            if frame.description_status in ("pending", "processing") or (
+                frame.description_status == "failed" and retry_failed
+            ):
                 try:
-                    return frame["id"], cloud_ai_service.describe_frame(Path(frame["file_path"]))
-                except Exception as desc_err:
-                    logger.warning(f"Error describing frame {frame['id']}: {desc_err}")
-                    return frame["id"], None
-
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                desc_results = dict(executor.map(_describe, frames_to_describe))
-
-            descriptions = {}
-            for frame in frames_to_describe:
-                desc = desc_results.get(frame["id"])
-                if desc:
-                    descriptions[frame["id"]] = desc
-        else:
-            descriptions = {}
-
-        # Keep OCR separate in storage, while including a labeled copy for retrieval.
-        frames_to_embed = [
-            frame for frame in frames
-            if (
-                descriptions.get(frame["id"])
-                or frame["visual_description"]
-                or frame["ocr_text"]
-            )
-            and not frame["embedding"]
-        ]
-        embeddings = {}
-        if frames_to_embed:
-            try:
-                texts = []
-                for frame in frames_to_embed:
-                    description = (
-                        descriptions.get(frame["id"])
-                        or frame["visual_description"]
+                    frame.visual_description = describe_educational_frame(
+                        frame_path,
+                        frame.ocr_text,
                     )
-                    evidence_parts = []
-                    if description:
-                        evidence_parts.append(
-                            f"FRAME DESCRIPTION (AI-generated):\n{description}"
-                        )
-                    if frame["ocr_text"]:
-                        evidence_parts.append(
-                            "OCR TEXT (verbatim Tesseract output):\n"
-                            f"{frame['ocr_text']}"
-                        )
-                    texts.append("\n\n".join(evidence_parts))
-                embs = cloud_ai_service.generate_embeddings(texts)
-                for frame, emb in zip(frames_to_embed, embs):
-                    if emb and len(emb) > 0:
-                        embeddings[frame["id"]] = json.dumps(emb)
-            except Exception as emb_err:
-                logger.warning(f"Error batch-embedding visual descriptions for video {video_id}: {emb_err}")
+                    frame.description_status = (
+                        "ready" if frame.visual_description else "skipped"
+                    )
+                    frame.description_error = None
+                except Exception as error:
+                    frame.visual_description = None
+                    frame.description_status = "failed"
+                    frame.description_error = str(error)
+                    logger.warning(
+                        "Local frame description failed video=%s frame_id=%s error_type=%s",
+                        video_id,
+                        frame.id,
+                        type(error).__name__,
+                    )
 
-        frame_table = VideoFrame.__table__
-        identity_filters = (
-            frame_table.c.id == bindparam("_frame_id"),
-            frame_table.c.video_id == bindparam("_video_id"),
-            frame_table.c.frame_index == bindparam("_frame_index"),
-            frame_table.c.timestamp == bindparam("_timestamp"),
-            frame_table.c.filename == bindparam("_filename"),
-            frame_table.c.file_path == bindparam("_file_path"),
-        )
-
-        def update_frame_field(field_name, values):
-            if not values:
-                return
-            statement = update(frame_table).where(*identity_filters).values(
-                **{field_name: bindparam("_value")}
+        with db.no_autoflush:
+            current_frames = (
+                db.query(VideoFrame)
+                .filter(VideoFrame.video_id == video_id)
+                .order_by(VideoFrame.timestamp.asc())
+                .all()
             )
-            parameters = []
-            for frame in frames:
-                value = values.get(frame["id"])
-                if value is None:
-                    continue
-                parameters.append({
-                    "_frame_id": frame["id"],
-                    "_video_id": video_id,
-                    "_frame_index": frame["frame_index"],
-                    "_timestamp": frame["timestamp"],
-                    "_filename": frame["filename"],
-                    "_file_path": frame["file_path"],
-                    "_value": value,
-                })
-            db.execute(
-                statement,
-                parameters,
-            )
+        current_frame_ids = {frame.id for frame in current_frames}
+        for frame in frame_records:
+            if frame.id not in current_frame_ids:
+                db.expunge(frame)
+        frame_records = current_frames
 
-        update_frame_field("visual_description", descriptions)
-        update_frame_field("embedding", embeddings)
+        frames_to_embed = []
+        for frame in frame_records:
+            text = _frame_embedding_text(frame)
+            if not text.strip():
+                frame.embedding_status = "skipped"
+                frame.embedding_error = None
+                continue
+            if deserialize_embedding(frame.embedding, text) is not None:
+                frame.embedding_status = "ready"
+                frame.embedding_error = None
+                continue
+            if frame.embedding_status == "failed" and not retry_failed:
+                continue
+            frames_to_embed.append((frame, text))
+
+        batch_size = max(1, int(settings.EMBEDDING_BATCH_SIZE))
+        for start in range(0, len(frames_to_embed), batch_size):
+            batch = frames_to_embed[start : start + batch_size]
+            try:
+                vectors = embedding_service.generate_embeddings(
+                    [text for _, text in batch]
+                )
+                if len(vectors) != len(batch):
+                    raise RuntimeError(
+                        "The embedding model returned an unexpected result count."
+                    )
+                for (frame, _), vector in zip(batch, vectors):
+                    frame.embedding = serialize_embedding(
+                        vector,
+                        _frame_embedding_text(frame),
+                    )
+                    frame.embedding_status = "ready"
+                    frame.embedding_error = None
+            except Exception as error:
+                for frame, _ in batch:
+                    frame.embedding_status = "failed"
+                    frame.embedding_error = str(error)
+                logger.warning(
+                    "Local frame embedding failed video_id=%s batch_size=%s error_type=%s",
+                    video_id,
+                    len(batch),
+                    type(error).__name__,
+                )
+
+        video = db.query(Video).filter(Video.id == video_id).first()
+        if video:
+            video.ocr_status = _aggregate_resource_status(
+                [frame.ocr_status for frame in frame_records]
+            )
+            video.ocr_error = (
+                "; ".join(
+                    f"frame {frame.frame_index}: {frame.ocr_error}"
+                    for frame in frame_records
+                    if frame.ocr_status == "failed" and frame.ocr_error
+                )
+                or None
+            )
+            video.description_status = _aggregate_resource_status(
+                [frame.description_status for frame in frame_records]
+            )
+            video.description_error = (
+                "; ".join(
+                    f"frame {frame.frame_index}: {frame.description_error}"
+                    for frame in frame_records
+                    if frame.description_status == "failed"
+                    and frame.description_error
+                )
+                or None
+            )
         db.commit()
         indexed_frames = (
             db.query(VideoFrame)
@@ -691,8 +800,10 @@ class RAGService:
             .all()
         )
         logger.info(
-            f"Indexed visual descriptions and embeddings for "
-            f"{len(indexed_frames)} frames of video {video_id}."
+            "Indexed local frame resources video_id=%s frames=%s model=%s",
+            video_id,
+            len(indexed_frames),
+            EMBEDDING_MODEL,
         )
         return indexed_frames
 
@@ -718,12 +829,40 @@ class RAGService:
             return []
 
         # Embed student question
-        query_embedding = cloud_ai_service.generate_embeddings([query])[0]
+        all_frames = (
+            db.query(VideoFrame)
+            .filter(VideoFrame.video_id == video_id)
+            .all()
+        )
+        stale_frames = [
+            frame for frame in all_frames
+            if frame.embedding_status not in ("failed", "skipped")
+            and deserialize_embedding(
+                frame.embedding,
+                _frame_embedding_text(frame),
+            ) is None
+        ]
+        if stale_frames:
+            cls.index_video_frames(video_id, db)
+            frames = [
+                frame for frame in all_frames
+                if frame.embedding_status == "ready"
+            ]
+
+        if not frames:
+            return []
+
+        query_embedding = embedding_service.generate_embeddings([query])[0]
 
         scored_frames = []
         for frame in frames:
             try:
-                frame_emb = json.loads(frame.embedding) if frame.embedding else []
+                frame_emb = deserialize_embedding(
+                    frame.embedding,
+                    _frame_embedding_text(frame),
+                )
+                if frame_emb is None:
+                    continue
                 sim = cosine_similarity(query_embedding, frame_emb)
                 # Only include frames that meet or exceed the relevance threshold (Requirement 10)
                 if sim >= threshold:

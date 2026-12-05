@@ -49,7 +49,6 @@ from app.utils.ffmpeg import get_video_duration, format_seconds
 from app.services.video_processor import video_processor
 from app.services.rag_service import rag_service
 from app.services.ai_service import (
-    GeminiAPIError,
     GroqAPIError,
     cloud_ai_service,
     question_requests_visual_evidence,
@@ -211,9 +210,6 @@ def _log_chat_failure(
     status_code = getattr(error, "status_code", None)
     request_id = getattr(error, "request_id", None)
     provider_error = getattr(error, "provider_message", None)
-    if isinstance(error, GeminiAPIError):
-        provider_error = str(error)
-
     stage_by_operation = {
         "Question interpretation": "question interpretation",
         "RAG evidence verification": "RAG evidence verification",
@@ -589,6 +585,7 @@ async def retry_video_processing(
         transcript_missing = (
             transcript_count == 0
             or video.transcript_status != "ready"
+            or video.embedding_status != "ready"
         )
         frames_missing = (
             frame_count == 0
@@ -596,11 +593,21 @@ async def retry_video_processing(
             or int(video.frame_interval or 10) != frame_interval
         )
 
+        frame_stage_failure = (
+            video.ocr_status in ("failed", "partial", "pending", "processing")
+            or video.description_status in ("failed", "partial", "pending", "processing")
+            or db.query(VideoFrame.id).filter(
+                VideoFrame.video_id == video_id,
+                VideoFrame.embedding_status.in_(("failed", "pending", "processing")),
+            ).first() is not None
+        )
+
         if transcript_missing:
             video.status = "Uploaded"
             video.error_message = None
-            video.transcript_status = "pending"
-            video.transcript_error = None
+            if transcript_count == 0:
+                video.transcript_status = "pending"
+                video.transcript_error = None
             if frames_missing:
                 video.frames_status = "pending"
                 video.frames_error = None
@@ -612,42 +619,82 @@ async def retry_video_processing(
             video_processor.process_video_task(
                 video_id,
                 frame_interval=retry_interval,
+                retry_failed=True,
             )
             return {
-                "message": f"Missing transcript data for '{video.title}' is being recovered.",
+                "message": f"Transcript and embedding resources for '{video.title}' are being recovered.",
                 "video_id": video_id,
                 "status": "Uploaded",
-                "transcript_status": "processing",
+                "transcript_status": video.transcript_status,
+                "embedding_status": "processing",
                 "frames_status": "processing" if frames_missing else "ready",
                 "frame_interval": retry_interval,
             }
 
-        try:
-            started = video_processor.reextract_video_frames(video_id, frame_interval)
-        except ValueError as error:
+        if frames_missing:
+            try:
+                started = video_processor.reextract_video_frames(
+                    video_id,
+                    frame_interval,
+                )
+            except ValueError as error:
+                return {
+                    "message": str(error),
+                    "video_id": video_id,
+                    "status": video.status,
+                    "frames_status": video.frames_status,
+                    "frame_interval": video.frame_interval,
+                    "already_processing": True,
+                }
+            if not started:
+                return {
+                    "message": "Frame extraction is already running for this video.",
+                    "video_id": video_id,
+                    "status": video.status,
+                    "frames_status": video.frames_status,
+                    "frame_interval": video.frame_interval,
+                    "already_processing": True,
+                }
             return {
-                "message": str(error),
+                "message": f"Frames for '{video.title}' are being re-extracted.",
                 "video_id": video_id,
-                "status": video.status,
-                "frames_status": video.frames_status,
-                "frame_interval": video.frame_interval,
-                "already_processing": True,
+                "status": "Completed",
+                "frames_status": "processing",
+                "frame_interval": max(1, min(120, frame_interval)),
             }
-        if not started:
+
+        if frame_stage_failure:
+            video.status = "Uploaded"
+            video.error_message = None
+            db.commit()
+            video_processor.process_video_task(
+                video_id,
+                frame_interval=video.frame_interval,
+                retry_failed=True,
+            )
             return {
-                "message": "Frame extraction is already running for this video.",
+                "message": f"Failed frame-processing stages for '{video.title}' are being resumed.",
                 "video_id": video_id,
-                "status": video.status,
+                "status": "Uploaded",
+                "transcript_status": video.transcript_status,
                 "frames_status": video.frames_status,
+                "ocr_status": video.ocr_status,
+                "description_status": video.description_status,
+                "embedding_status": video.embedding_status,
                 "frame_interval": video.frame_interval,
-                "already_processing": True,
             }
+
         return {
-            "message": f"Frames for '{video.title}' are being re-extracted.",
+            "message": f"Video '{video.title}' and its required resources are already ready.",
             "video_id": video_id,
             "status": "Completed",
-            "frames_status": "processing",
-            "frame_interval": max(1, min(120, frame_interval)),
+            "transcript_status": video.transcript_status,
+            "frames_status": video.frames_status,
+            "ocr_status": video.ocr_status,
+            "description_status": video.description_status,
+            "embedding_status": video.embedding_status,
+            "frame_interval": video.frame_interval,
+            "already_processing": False,
         }
 
     # Retry only failed work; keep successful transcript/frame resources intact.
@@ -669,7 +716,11 @@ async def retry_video_processing(
         if video.frames_status != "ready"
         else video.frame_interval
     )
-    video_processor.process_video_task(video.id, frame_interval=retry_interval)
+    video_processor.process_video_task(
+        video.id,
+        frame_interval=retry_interval,
+        retry_failed=True,
+    )
 
     return {"message": f"Video '{video.title}' has been re-queued for processing.", "video_id": video_id, "status": "Uploaded"}
 
@@ -858,6 +909,12 @@ async def get_video_status(
         "transcript_error": getattr(video, "transcript_error", None),
         "frames_status": getattr(video, "frames_status", "ready"),
         "frames_error": getattr(video, "frames_error", None),
+        "ocr_status": getattr(video, "ocr_status", "pending"),
+        "ocr_error": getattr(video, "ocr_error", None),
+        "description_status": getattr(video, "description_status", "pending"),
+        "description_error": getattr(video, "description_error", None),
+        "embedding_status": getattr(video, "embedding_status", "pending"),
+        "embedding_error": getattr(video, "embedding_error", None),
         "frame_interval": getattr(video, "frame_interval", 10),
         "current_stage": current_stage,
         "progress_percent": progress_percent,
@@ -1044,53 +1101,61 @@ async def generate_video_notes(
     ]
     frame_dicts = select_educational_frames(frame_dicts)
 
-    # Generate notes via AI service
-    try:
-        generated_notes = cloud_ai_service.generate_study_notes(
-            transcripts=transcript_dicts,
-            video_title=video.title,
-            frames=frame_dicts
-        )
-    except GroqAPIError as error:
-        _raise_groq_http_error(error)
+    with cloud_ai_service.study_notes_generation_lock(video.id):
+        # Generate notes via AI service
+        try:
+            generated_notes = cloud_ai_service.generate_study_notes(
+                transcripts=transcript_dicts,
+                video_title=video.title,
+                frames=frame_dicts,
+                video_id=video.id,
+            )
+        except GroqAPIError as error:
+            _raise_groq_http_error(error)
 
-    if not generated_notes:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Study notes could not be generated from the available lecture content.",
-        )
+        if not generated_notes:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Study notes could not be generated from the available lecture content.",
+            )
 
-    # Clear previous notes for this video to refresh
-    db.query(StudyNote).filter(StudyNote.video_id == video.id).delete()
+        # Clear previous notes for this video to refresh
+        db.query(StudyNote).filter(StudyNote.video_id == video.id).delete()
 
-    created_notes = []
-    valid_frame_ids = {frame.id for frame in frames}
-    for item in generated_notes:
-        frame_id = item.get("frame_id")
-        if frame_id not in valid_frame_ids:
-            frame_id = None
-        if item.get("section_key") == "diagrams" and frame_id is None:
-            continue
-        note_obj = StudyNote(
-            video_id=video.id,
-            title=item.get("title", "Study Note"),
-            description=item.get("description", ""),
-            timestamp=item.get("timestamp", ""),
-            section_key=item.get("section_key"),
-            code_snippet=item.get("code_snippet"),
-            code_explanation=item.get("code_explanation"),
-            frame_id=frame_id,
-            frame_image_url=item.get("frame_image_url"),
-            items_json=json.dumps(item.get("items", [])) if item.get("items") else None
-        )
-        db.add(note_obj)
-        created_notes.append(note_obj)
+        created_notes = []
+        valid_frame_ids = {frame.id for frame in frames}
+        for item in generated_notes:
+            frame_id = item.get("frame_id")
+            if frame_id not in valid_frame_ids:
+                frame_id = None
+            if item.get("section_key") == "diagrams" and frame_id is None:
+                continue
+            note_obj = StudyNote(
+                video_id=video.id,
+                title=item.get("title", "Study Note"),
+                description=item.get("description", ""),
+                timestamp=item.get("timestamp", ""),
+                section_key=item.get("section_key"),
+                code_snippet=item.get("code_snippet"),
+                code_explanation=item.get("code_explanation"),
+                frame_id=frame_id,
+                frame_image_url=item.get("frame_image_url"),
+                items_json=json.dumps(item.get("items", [])) if item.get("items") else None
+            )
+            db.add(note_obj)
+            created_notes.append(note_obj)
 
-    db.commit()
-    for n in created_notes:
-        db.refresh(n)
+        if not created_notes:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Study notes could not be generated from the available lecture content.",
+            )
+        db.commit()
+        for n in created_notes:
+            db.refresh(n)
 
-    return created_notes
+        return created_notes
 
 
 # ─── Video Quizzes ────────────────────────────────────────
@@ -1486,7 +1551,7 @@ async def chat(
             conversation_history=conversation_history,
             question_parts=question_interpretation.question_parts,
         )
-    except (GeminiAPIError, GroqAPIError) as error:
+    except GroqAPIError as error:
         _log_chat_failure(stage, error, video_id=request.video_id)
         http_status = error.status_code if error.status_code in (429, 503) else 502
         raise HTTPException(status_code=http_status, detail=str(error)) from error

@@ -27,13 +27,15 @@ class Settings(BaseSettings):
     # SQLite Database (always resolves correctly regardless of current working directory)
     DATABASE_URL: str = f"sqlite:///{DATA_DIR.as_posix()}/app.db"
     
-    # Cloud AI API Key (Gemini)
-    GEMINI_API_KEY: str = ""
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
-        # Groq Task-Based Model Selection
+    # Groq Task-Based Model Selection
     GROQ_FAST_MODEL: str = "openai/gpt-oss-20b"
     GROQ_ACCURATE_MODEL: str = "openai/gpt-oss-120b"
+    STUDY_NOTES_TPM_LIMIT: int = 8000
+    STUDY_NOTES_TPM_SAFETY_MARGIN: int = 1200
+    STUDY_NOTES_MAX_INPUT_TOKENS: int = 5600
+    STUDY_NOTES_OUTPUT_TOKEN_RESERVE: int = 1200
 
     # Local Faster-Whisper STT (CPU INT8 for 8 GB RAM)
     USE_LOCAL_FASTER_WHISPER: bool = True
@@ -48,6 +50,8 @@ class Settings(BaseSettings):
 
     # Embedding & RAG Indexing
     EMBEDDING_BATCH_SIZE: int = 32
+    LOCAL_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    LOCAL_EMBEDDING_VERSION: str = "1"
     
     # JWT Authentication
     SECRET_KEY: str = "learnlens-ai-secret-key-change-this-in-production-2024"

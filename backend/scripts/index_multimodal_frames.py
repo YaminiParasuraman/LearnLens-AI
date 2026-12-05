@@ -1,30 +1,18 @@
-"""
-Index Multimodal Video Frames with Visual Descriptions & Embeddings
-===================================================================
-1. Reads frames extracted for Video ID 2 (Python lecture)
-2. Uses Gemini 3.5 Flash Vision to describe what is displayed on each slide
-3. Stores descriptions in SQLite video_frames table
-4. Generates embeddings using Gemini embedding API
-5. Tests multimodal retrieval and answering
-"""
-import os
+"""Rebuild local OCR-grounded frame descriptions and embeddings for Video ID 2."""
 import sys
-import json
 import logging
 from pathlib import Path
 
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
-os.environ["GEMINI_API_KEY"] = "AQ.Ab8RN6IggswTLaZTb8pGeKTdbBBM51xVehZ5YitMsl3Sn2u0ow"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("multimodal_indexing")
 
 from app.db.session import SessionLocal
-from app.models.models import Video, VideoFrame, TranscriptChunk
+from app.models.models import Video
 from app.services.rag_service import rag_service, cosine_similarity
-from app.services.ai_service import cloud_ai_service
 
 
 def main():

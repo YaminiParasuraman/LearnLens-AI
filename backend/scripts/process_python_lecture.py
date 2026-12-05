@@ -1,4 +1,3 @@
-import os
 import sys
 import logging
 from pathlib import Path
@@ -7,12 +6,9 @@ from pathlib import Path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
-# Set environment
-os.environ["GEMINI_API_KEY"] = "AQ.Ab8RN6IggswTLaZTb8pGeKTdbBBM51xVehZ5YitMsl3Sn2u0ow"
-
 from app.db.session import SessionLocal
 from app.models.models import Video, Transcript, TranscriptChunk, VideoFrame
-from app.services.transcription_service import CloudTranscriptionService
+from app.services.transcription_service import TranscriptionService
 from app.services.rag_service import rag_service
 from app.utils.ffmpeg import extract_audio, get_video_duration, extract_frames
 
@@ -72,10 +68,9 @@ def main():
         db.commit()
         logger.info(f"Extracted {len(frames_meta)} frames.")
 
-        # 3. Speech-to-Text Transcription via Gemini Cloud API
-        logger.info("Starting cloud speech-to-text transcription via Gemini API...")
-        stt_service = CloudTranscriptionService()
-        stt_service.gemini_api_key = os.environ["GEMINI_API_KEY"]
+        # 3. Speech-to-text using the local Faster-Whisper model when available.
+        logger.info("Starting speech-to-text transcription...")
+        stt_service = TranscriptionService()
 
         segments = stt_service.transcribe_audio(
             audio_path=audio_path,

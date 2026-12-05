@@ -16,6 +16,7 @@ from app.models.models import (
     Video,
     VideoFrame,
 )
+from app.services.embedding_service import EMBEDDING_DIMENSION, serialize_embedding
 from app.services.video_processor import VideoProcessorService
 from app.utils.ffmpeg import get_ffmpeg_binary
 
@@ -48,6 +49,7 @@ class VideoProcessingCompletionTests(unittest.TestCase):
             "status": "Processing",
             "transcript_status": "ready",
             "frames_status": "ready",
+            "embedding_status": "ready",
             "frame_interval": 5,
         }
         values.update(overrides)
@@ -88,6 +90,19 @@ class VideoProcessingCompletionTests(unittest.TestCase):
             start_time=0,
             end_time=5,
             text="A saved transcript segment.",
+        ))
+        self.session.add(TranscriptChunk(
+            video_id=video.id,
+            chunk_index=0,
+            start_time=0,
+            end_time=5,
+            timestamp_formatted="00:00 – 00:05",
+            text="A saved transcript segment.",
+            embedding=serialize_embedding(
+                [1.0] + [0.0] * (EMBEDDING_DIMENSION - 1),
+                "A saved transcript segment.",
+            ),
+            embedding_status="ready",
         ))
         self.session.add(VideoFrame(
             video_id=video.id,
@@ -155,9 +170,15 @@ class VideoProcessingCompletionTests(unittest.TestCase):
                 end_time=5,
                 timestamp_formatted="00:00 – 00:05",
                 text="A test transcript chunk.",
-                embedding="[]",
+                embedding=serialize_embedding(
+                    [1.0] + [0.0] * (EMBEDDING_DIMENSION - 1),
+                    "A test transcript chunk.",
+                ),
+                embedding_status="ready",
             )
             db.add(chunk)
+            video = db.query(Video).filter(Video.id == video_id).first()
+            video.embedding_status = "ready"
             db.commit()
             return [chunk]
 
@@ -188,7 +209,6 @@ class VideoProcessingCompletionTests(unittest.TestCase):
                 side_effect=fake_index_transcripts,
             ),
             patch("app.services.video_processor.rag_service.index_video_frames"),
-            patch("app.services.video_processor.ocr_service._available", False),
         ):
             self.processor._process_video(video.id, frame_interval=5)
 

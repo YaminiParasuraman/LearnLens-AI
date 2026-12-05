@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +8,14 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
 from app.models.models import Video, VideoFrame
+from app.services.embedding_service import EMBEDDING_DIMENSION, deserialize_embedding
 from app.services.rag_service import rag_service
+
+
+def _vector(value=1.0, offset=0):
+    vector = [0.0] * EMBEDDING_DIMENSION
+    vector[offset] = value
+    return vector
 
 
 class RagFrameIndexingTests(unittest.TestCase):
@@ -47,33 +53,31 @@ class RagFrameIndexingTests(unittest.TestCase):
 
             def capture_embeddings(texts):
                 embedded_texts.extend(texts)
-                return [[1.0, 0.0] for _ in texts]
+                return [_vector() for _ in texts]
 
             try:
-                with (
-                    patch(
-                        "app.services.rag_service.cloud_ai_service.describe_frame",
-                        return_value=None,
-                    ),
-                    patch(
-                        "app.services.rag_service.cloud_ai_service.generate_embeddings",
-                        side_effect=capture_embeddings,
-                    ),
+                with patch(
+                    "app.services.rag_service.embedding_service.generate_embeddings",
+                    side_effect=capture_embeddings,
                 ):
                     indexed_frames = rag_service.index_video_frames(video.id, db)
 
                 db.refresh(frame)
                 self.assertEqual(frame.ocr_text, exact_ocr_text)
-                self.assertIsNone(frame.visual_description)
+                self.assertEqual(
+                    frame.visual_description,
+                    "Educational slide text: x = 10 != https://example.com/a_b?x=10&y=20",
+                )
                 self.assertEqual(
                     embedded_texts,
-                    [f"OCR TEXT (verbatim Tesseract output):\n{exact_ocr_text}"],
+                    [frame.visual_description],
                 )
+                self.assertIsNotNone(deserialize_embedding(frame.embedding, frame.visual_description))
                 self.assertEqual(indexed_frames[0].id, frame_id)
 
                 with patch(
-                    "app.services.rag_service.cloud_ai_service.generate_embeddings",
-                    return_value=[[1.0, 0.0]],
+                    "app.services.rag_service.embedding_service.generate_embeddings",
+                    return_value=[_vector()],
                 ):
                     retrieved_frames = rag_service.retrieve_relevant_frames(
                         video.id,
@@ -85,7 +89,10 @@ class RagFrameIndexingTests(unittest.TestCase):
                 self.assertEqual(len(retrieved_frames), 1)
                 self.assertEqual(retrieved_frames[0]["frame_id"], frame_id)
                 self.assertEqual(retrieved_frames[0]["ocr_text"], exact_ocr_text)
-                self.assertIsNone(retrieved_frames[0]["visual_description"])
+                self.assertEqual(
+                    retrieved_frames[0]["visual_description"],
+                    "Educational slide text: x = 10 != https://example.com/a_b?x=10&y=20",
+                )
             finally:
                 db.close()
                 engine.dispose()
@@ -125,6 +132,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                     timestamp_formatted="00:00",
                     filename=frame_path.name,
                     file_path=str(frame_path),
+                    ocr_status="skipped",
                 ),
                 VideoFrame(
                     video_id=video_id,
@@ -134,6 +142,8 @@ class RagFrameIndexingTests(unittest.TestCase):
                     filename=retained_frame_path.name,
                     file_path=str(retained_frame_path),
                     visual_description="Existing slide description",
+                    ocr_status="skipped",
+                    description_status="ready",
                 ),
                 VideoFrame(
                     video_id=video_id,
@@ -142,6 +152,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                     timestamp_formatted="00:20",
                     filename=described_frame_path.name,
                     file_path=str(described_frame_path),
+                    ocr_status="skipped",
                 ),
             ])
             db.commit()
@@ -161,7 +172,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                 .scalar()
             )
 
-            def delete_frame_during_description(path):
+            def delete_frame_during_description(path, ocr_text):
                 if Path(path).name == frame_path.name:
                     concurrent_db.query(VideoFrame).filter(
                         VideoFrame.id == deleted_frame_id
@@ -171,11 +182,11 @@ class RagFrameIndexingTests(unittest.TestCase):
 
             try:
                 with patch(
-                    "app.services.rag_service.cloud_ai_service.describe_frame",
+                    "app.services.rag_service.describe_educational_frame",
                     side_effect=delete_frame_during_description,
                 ), patch(
-                    "app.services.rag_service.cloud_ai_service.generate_embeddings",
-                    return_value=[[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]],
+                    "app.services.rag_service.embedding_service.generate_embeddings",
+                    return_value=[_vector(offset=0), _vector(offset=1)],
                 ):
                     indexed_frames = rag_service.index_video_frames(video_id, db)
 
@@ -186,8 +197,11 @@ class RagFrameIndexingTests(unittest.TestCase):
                     "Existing slide description",
                 )
                 self.assertEqual(
-                    json.loads(indexed_frames[0].embedding),
-                    [0.3, 0.4],
+                    deserialize_embedding(
+                        indexed_frames[0].embedding,
+                        "Existing slide description",
+                    ),
+                    _vector(offset=0),
                 )
                 self.assertEqual(indexed_frames[1].id, described_frame_id)
                 self.assertEqual(
@@ -195,8 +209,11 @@ class RagFrameIndexingTests(unittest.TestCase):
                     "A lecture slide",
                 )
                 self.assertEqual(
-                    json.loads(indexed_frames[1].embedding),
-                    [0.5, 0.6],
+                    deserialize_embedding(
+                        indexed_frames[1].embedding,
+                        "A lecture slide",
+                    ),
+                    _vector(offset=1),
                 )
                 self.assertTrue(db.is_active)
                 self.assertEqual(

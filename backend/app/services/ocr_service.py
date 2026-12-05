@@ -82,7 +82,11 @@ class TesseractOCRService:
             ImageFilter.UnsharpMask(radius=1, percent=130, threshold=3)
         )
 
-    def extract_text_from_frame(self, frame_path: Union[Path, str]) -> Optional[str]:
+    def extract_text_from_frame(
+        self,
+        frame_path: Union[Path, str],
+        raise_errors: bool = False,
+    ) -> Optional[str]:
         """OCR the whole frame using an in-memory working copy; never alter its source."""
         path_obj = Path(frame_path)
         if not self._available or not path_obj.is_file():
@@ -128,6 +132,8 @@ class TesseractOCRService:
             return raw_text if raw_text.strip() else None
         except Exception:
             logger.exception("Tesseract OCR extraction failed on %s", path_obj.name)
+            if raise_errors:
+                raise
             return None
 
     def process_frames_batch(self, frame_paths: List[Path]) -> List[Optional[str]]:

@@ -4,13 +4,12 @@ Retranscribe Python Lecture Script
 This script:
 1. Detects that video ID 2 has mock/fake transcripts
 2. Clears the mock transcripts and RAG chunks
-3. Re-runs real Gemini speech-to-text transcription
-4. Re-indexes the RAG embedding chunks
+3. Re-runs local-first speech-to-text transcription
+4. Re-indexes RAG chunks with local Sentence Transformers
 5. Verifies the results with 5 test questions
 
 Run with: backend\venv\Scripts\python backend\scripts\retranscribe_python_lecture.py
 """
-import os
 import sys
 import json
 import logging
@@ -21,17 +20,17 @@ from pathlib import Path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
-os.environ["GEMINI_API_KEY"] = "AQ.Ab8RN6IggswTLaZTb8pGeKTdbBBM51xVehZ5YitMsl3Sn2u0ow"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("retranscribe")
 
 from app.db.session import SessionLocal
+from app.core.config import settings
 from app.models.models import Video, Transcript, TranscriptChunk
-from app.services.transcription_service import CloudTranscriptionService
+from app.services.transcription_service import TranscriptionService
 from app.services.rag_service import rag_service
 from app.utils.ffmpeg import extract_audio, get_video_duration
-from app.services.ai_service import cloud_ai_service
+from app.services.embedding_service import deserialize_embedding, embedding_service
 
 
 MOCK_PATTERNS = [
@@ -119,12 +118,14 @@ def main():
         # ─── 5. Check if we need to re-transcribe ───────────────────────────
         remaining_transcripts = db.query(Transcript).filter(Transcript.video_id == 2).count()
         if remaining_transcripts == 0:
-            logger.info("Starting real Gemini speech-to-text transcription...")
-            stt = CloudTranscriptionService()
-            stt.gemini_api_key = os.environ["GEMINI_API_KEY"]
+            logger.info("Starting local-first speech-to-text transcription...")
+            stt = TranscriptionService()
 
-            if not stt.is_cloud_configured():
-                logger.error("Cloud STT not configured! Check GEMINI_API_KEY.")
+            if (
+                not getattr(settings, "USE_LOCAL_FASTER_WHISPER", True)
+                and not stt.is_cloud_configured()
+            ):
+                logger.error("No cloud speech-to-text fallback is configured.")
                 return
 
             segments = stt.transcribe_audio(
@@ -132,7 +133,7 @@ def main():
                 video_title=video.title,
                 duration=duration
             )
-            logger.info(f"Received {len(segments)} transcript segments from Gemini")
+            logger.info(f"Received {len(segments)} transcript segments")
 
             if not segments:
                 logger.error("Transcription returned 0 segments!")
@@ -140,8 +141,8 @@ def main():
 
             # Check if we still got mock data (fallback was triggered)
             if is_mock_transcript(segments[0].get("text", "")):
-                logger.error("❌ Transcription still returned mock data — Gemini API may be unavailable or failed.")
-                logger.error("   Try running the backend server and uploading the video again, or check API connectivity.")
+                logger.error("Transcription returned fallback data instead of a real transcript.")
+                logger.error("Check Faster-Whisper or a configured cloud transcription provider.")
                 return
 
             # Save to database
@@ -164,7 +165,7 @@ def main():
             logger.info(f"Real transcripts already exist ({remaining_transcripts} segments). Skipping re-transcription.")
 
         # ─── 6. Re-index RAG chunks with real embeddings ─────────────────────
-        logger.info("Re-indexing RAG chunks with Gemini embeddings...")
+        logger.info("Re-indexing RAG chunks with local embeddings...")
         chunks = rag_service.index_video_transcripts(2, db)
         logger.info(f"✅ Created {len(chunks)} RAG chunks with embeddings")
 
@@ -196,13 +197,13 @@ def main():
             logger.info(f"Q: {question}")
 
             # Embed the question
-            q_emb = cloud_ai_service.generate_embeddings([question])[0]
+            q_emb = embedding_service.generate_embeddings([question])[0]
 
             # Score all chunks
             scored = []
             for chunk in all_chunks:
                 try:
-                    chunk_emb = json.loads(chunk.embedding) if chunk.embedding else []
+                    chunk_emb = deserialize_embedding(chunk.embedding, chunk.text) or []
                     sim = cosine_similarity(q_emb, chunk_emb)
                     scored.append((sim, chunk))
                 except Exception:

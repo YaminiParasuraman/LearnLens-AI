@@ -667,7 +667,7 @@ export default function SettingsPage({ onSelectTab }) {
           </div>
           <div>
             <h2 className="text-lg font-bold text-white">AI Tutor & RAG Preferences</h2>
-            <p className="text-xs text-slate-400">Fine-tune the reasoning behavior of Cloud Gemini RAG</p>
+            <p className="text-xs text-slate-400">Fine-tune the reasoning behavior of Groq-powered RAG</p>
           </div>
         </div>
 

@@ -1,5 +1,4 @@
 import os
-import json
 import logging
 import shutil
 import tempfile
@@ -47,11 +46,9 @@ def generate_fallback_mock_transcripts(video_title: str, duration: float) -> Lis
     return transcripts
 
 
-class CloudTranscriptionService:
+class TranscriptionService:
     """
-    Cloud-Only Speech-to-Text Transcription Service:
-    - Never runs or downloads Whisper or local AI weights (Requirement 2).
-    - Uses Google Gemini API or Groq/OpenAI Cloud Whisper API (Requirement 1 & 4).
+    Speech-to-text service that prefers local Faster-Whisper and supports cloud fallbacks.
     - Splits long audio into manageable chunks via FFmpeg (Requirement 5).
     - Generates chronological timestamps (start_time, end_time) (Requirement 6).
     - Safely cleans up temporary audio chunk files (Requirement 11).
@@ -59,8 +56,6 @@ class CloudTranscriptionService:
     """
 
     def __init__(self):
-        # Cloud API keys from environment
-        self.gemini_api_key = os.getenv("GEMINI_API_KEY", settings.GEMINI_API_KEY)
         self.groq_api_key = os.getenv("GROQ_API_KEY", "")
         self.openai_api_key = os.getenv("OPENAI_API_KEY", "")
         self._whisper_model = None
@@ -127,7 +122,7 @@ class CloudTranscriptionService:
 
     def is_cloud_configured(self) -> bool:
         """Checks if any supported cloud speech-to-text API is configured."""
-        keys = [self.gemini_api_key, self.groq_api_key, self.openai_api_key]
+        keys = [self.groq_api_key, self.openai_api_key]
         for k in keys:
             if k:
                 cleaned = k.strip().lower()
@@ -170,7 +165,7 @@ class CloudTranscriptionService:
 
         # 2. If no cloud credentials configured, return realistic structured fallback
         if not self.is_cloud_configured():
-            logger.info("No cloud STT API key configured (GEMINI_API_KEY/GROQ_API_KEY). Using fallback mock transcription.")
+            logger.info("No cloud STT API key configured. Using the existing local fallback.")
             if progress_callback:
                 progress_callback(1.0)
             return generate_fallback_mock_transcripts(video_title, duration)
@@ -223,21 +218,14 @@ class CloudTranscriptionService:
         duration: float
     ) -> List[Dict[str, Any]]:
         """Transcribes a single audio chunk using configured cloud provider."""
-        # 1. Try Gemini Multimodal Speech Transcription if GEMINI_API_KEY is available
-        if self.gemini_api_key:
-            try:
-                return self._transcribe_with_gemini(chunk_file, video_title, start_offset)
-            except Exception as e:
-                logger.warning(f"Gemini transcription chunk error: {e}")
-
-        # 2. Try Groq Cloud Whisper API if GROQ_API_KEY is available (zero local models)
+        # Try Groq Cloud Whisper API if GROQ_API_KEY is available.
         if self.groq_api_key:
             try:
                 return self._transcribe_with_groq_whisper(chunk_file, start_offset)
             except Exception as e:
                 logger.warning(f"Groq Cloud Whisper chunk error: {e}")
 
-        # 3. Try OpenAI Cloud Whisper API if OPENAI_API_KEY is available
+        # Try OpenAI Cloud Whisper API if OPENAI_API_KEY is available.
         if self.openai_api_key:
             try:
                 return self._transcribe_with_openai_whisper(chunk_file, start_offset)
@@ -247,112 +235,6 @@ class CloudTranscriptionService:
         # Fallback for this chunk
         return generate_fallback_mock_transcripts(video_title, duration)
 
-    def _transcribe_with_gemini(
-        self,
-        audio_file: Path,
-        video_title: str,
-        start_offset: float
-    ) -> List[Dict[str, Any]]:
-        """
-        Uses Google Gemini via official google-genai SDK.
-        Sends audio and requests structured JSON transcript with start_time & end_time.
-        """
-        from google.genai import types
-        from app.services.ai_service import (
-            GeminiAPIError,
-            cloud_ai_service,
-        )
-
-        client = cloud_ai_service._get_genai_client()
-
-        prompt = (
-            f"You are an expert audio transcription tool. Transcribe this lecture audio for '{video_title}'.\n"
-            "Return a chronological JSON array of transcript segments.\n"
-            "Each segment MUST have:\n"
-            "- 'start_time': number (seconds from beginning of this audio)\n"
-            "- 'end_time': number (seconds from beginning of this audio)\n"
-            "- 'text': string (clear spoken transcript without filler words)\n"
-            "Keep each segment between 10 and 30 seconds in duration.\n"
-            "Return ONLY the JSON array, no commentary or markdown ticks."
-        )
-
-        # Upload audio file to Gemini Files API
-        uploaded_file = client.files.upload(file=str(audio_file))
-
-        try:
-            # Try models in priority order based on actual availability on this key
-            model_candidates = [
-                "gemini-3.5-flash",
-                "gemini-3.1-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-2.5-flash",
-            ]
-            response = None
-            last_err = None
-
-            for m in model_candidates:
-                try:
-                    response = cloud_ai_service._call_gemini_with_retry(
-                        "Audio transcription",
-                        m,
-                        lambda model=m: client.models.generate_content(
-                            model=model,
-                            contents=[uploaded_file, prompt],
-                            config=types.GenerateContentConfig(
-                                response_mime_type="application/json",
-                                max_output_tokens=4000,
-                            ),
-                        ),
-                    )
-                    if response and response.text:
-                        logger.info(f"Transcription completed by model: {m}")
-                        break
-                except GeminiAPIError as model_err:
-                    last_err = model_err
-                    if model_err.status_code != 404:
-                        raise
-                    logger.debug(f"Transcription model {m} unavailable: {model_err}")
-                except Exception as model_err:
-                    last_err = model_err
-                    logger.debug(f"Transcription model {m} failed: {model_err}")
-                    continue
-
-            if not response or not response.text:
-                raise RuntimeError(f"No response text from Gemini models: {last_err}")
-
-            raw_text = response.text.strip()
-            # Clean possible markdown wrapping if returned
-            if raw_text.startswith("```"):
-                raw_text = raw_text.strip("`")
-                if raw_text.startswith("json"):
-                    raw_text = raw_text[4:].strip()
-
-            parsed = json.loads(raw_text)
-            if not isinstance(parsed, list):
-                if isinstance(parsed, dict) and "segments" in parsed:
-                    parsed = parsed["segments"]
-                else:
-                    raise ValueError("Gemini output was not a JSON list.")
-
-            segments = []
-            for item in parsed:
-                rel_start = float(item.get("start_time", 0.0))
-                rel_end = float(item.get("end_time", rel_start + 15.0))
-                text = str(item.get("text", "")).strip()
-                if text:
-                    segments.append({
-                        "start_time": round(start_offset + rel_start, 2),
-                        "end_time": round(start_offset + rel_end, 2),
-                        "text": text
-                    })
-
-            return segments
-
-        finally:
-            try:
-                client.files.delete(name=uploaded_file.name)
-            except Exception:
-                pass
 
     def _transcribe_with_groq_whisper(
         self,
@@ -421,5 +303,5 @@ class CloudTranscriptionService:
         return segments
 
 
-transcription_service = CloudTranscriptionService()
+transcription_service = TranscriptionService()
 

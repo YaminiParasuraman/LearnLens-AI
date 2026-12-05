@@ -36,6 +36,12 @@ class Video(Base):
     transcript_error = Column(Text, nullable=True)
     frames_status = Column(String(20), default="pending", nullable=False)
     frames_error = Column(Text, nullable=True)
+    ocr_status = Column(String(20), default="pending", nullable=False)
+    ocr_error = Column(Text, nullable=True)
+    description_status = Column(String(20), default="pending", nullable=False)
+    description_error = Column(Text, nullable=True)
+    embedding_status = Column(String(20), default="pending", nullable=False)
+    embedding_error = Column(Text, nullable=True)
     frame_interval = Column(Integer, default=10, nullable=False)
     source_url = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -144,6 +150,12 @@ class VideoFrame(Base):
     ocr_text = Column(Text, nullable=True)  # Extracted text from slides/diagrams/code via Tesseract OCR
     visual_description = Column(Text, nullable=True)  # AI-generated description of slide/diagram
     embedding = Column(Text, nullable=True)  # JSON-serialized embedding vector for visual retrieval
+    ocr_status = Column(String(20), default="pending", nullable=False)
+    ocr_error = Column(Text, nullable=True)
+    description_status = Column(String(20), default="pending", nullable=False)
+    description_error = Column(Text, nullable=True)
+    embedding_status = Column(String(20), default="pending", nullable=False)
+    embedding_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     @property
@@ -164,6 +176,8 @@ class TranscriptChunk(Base):
     timestamp_formatted = Column(String(50), nullable=False)  # e.g., "00:00 – 00:25"
     text = Column(Text, nullable=False)
     embedding = Column(Text, nullable=True)  # JSON-serialized list of floats
+    embedding_status = Column(String(20), default="pending", nullable=False)
+    embedding_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     video = relationship("Video", back_populates="chunks")

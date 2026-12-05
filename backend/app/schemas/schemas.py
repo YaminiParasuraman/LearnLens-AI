@@ -158,6 +158,12 @@ class VideoFrameResponse(BaseModel):
     image_url: Optional[str] = None
     ocr_text: Optional[str] = None
     visual_description: Optional[str] = None
+    ocr_status: str = "pending"
+    ocr_error: Optional[str] = None
+    description_status: str = "pending"
+    description_error: Optional[str] = None
+    embedding_status: str = "pending"
+    embedding_error: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -177,6 +183,12 @@ class VideoResponse(BaseModel):
     transcript_error: Optional[str] = None
     frames_status: str = "pending"
     frames_error: Optional[str] = None
+    ocr_status: str = "pending"
+    ocr_error: Optional[str] = None
+    description_status: str = "pending"
+    description_error: Optional[str] = None
+    embedding_status: str = "pending"
+    embedding_error: Optional[str] = None
     frame_interval: int = 10
     source_url: Optional[str] = None
     created_at: datetime

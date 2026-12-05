@@ -17,6 +17,11 @@ class VideoStatusProgressTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         video = SimpleNamespace(
             status=video_status,
+            transcript_status="ready",
+            frames_status="ready",
+            ocr_status="ready",
+            description_status="ready",
+            embedding_status="ready",
             created_at=now,
             error_message=None,
         )
@@ -126,10 +131,14 @@ class VideoStatusProgressTests(unittest.TestCase):
             status="Completed",
             transcript_status="ready",
             frames_status="ready",
-            frame_interval=5,
+            ocr_status="ready",
+            description_status="ready",
+            embedding_status="ready",
+            frame_interval=10,
         )
         db = Mock()
         db.query.return_value.filter.return_value.count.side_effect = [1, 1]
+        db.query.return_value.filter.return_value.first.return_value = None
         with (
             patch("app.api.endpoints.get_user_video_or_404", return_value=video),
             patch(
@@ -159,6 +168,9 @@ class VideoStatusProgressTests(unittest.TestCase):
             status="Completed",
             transcript_status="ready",
             frames_status="processing",
+            ocr_status="processing",
+            description_status="processing",
+            embedding_status="ready",
             frame_interval=5,
         )
         db = Mock()
@@ -194,6 +206,10 @@ class VideoStatusProgressTests(unittest.TestCase):
             transcript_error=None,
             frames_status="ready",
             frames_error=None,
+            ocr_status="ready",
+            description_status="ready",
+            embedding_status="ready",
+            embedding_error=None,
             frame_interval=5,
             error_message=None,
         )
@@ -204,6 +220,7 @@ class VideoStatusProgressTests(unittest.TestCase):
             patch("app.api.endpoints.video_processor.process_video_task") as start_pipeline,
             patch("app.api.endpoints.video_processor.reextract_video_frames") as reextract,
         ):
+            db.query.return_value.filter.return_value.first.return_value = None
             result = asyncio.run(
                 retry_video_processing(
                     video_id=12,
@@ -213,7 +230,11 @@ class VideoStatusProgressTests(unittest.TestCase):
                 )
             )
 
-        start_pipeline.assert_called_once_with(12, frame_interval=5)
+        start_pipeline.assert_called_once_with(
+            12,
+            frame_interval=5,
+            retry_failed=True,
+        )
         reextract.assert_not_called()
         self.assertEqual(result["status"], "Uploaded")
         self.assertEqual(video.transcript_status, "pending")

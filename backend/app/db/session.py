@@ -73,10 +73,39 @@ def migrate_db_columns():
             conn.execute(text(
                 "ALTER TABLE videos ADD COLUMN IF NOT EXISTS frames_error TEXT"
             ))
+            for name, definition in (
+                ("ocr_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("ocr_error", "TEXT"),
+                ("description_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("description_error", "TEXT"),
+                ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("embedding_error", "TEXT"),
+            ):
+                conn.execute(text(
+                    f"ALTER TABLE videos ADD COLUMN IF NOT EXISTS {name} {definition}"
+                ))
             conn.execute(text(
                 "ALTER TABLE videos ADD COLUMN IF NOT EXISTS "
                 "frame_interval INTEGER NOT NULL DEFAULT 10"
             ))
+            for table, status_columns in (
+                ("video_frames", (
+                    ("ocr_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                    ("ocr_error", "TEXT"),
+                    ("description_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                    ("description_error", "TEXT"),
+                    ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                    ("embedding_error", "TEXT"),
+                )),
+                ("transcript_chunks", (
+                    ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                    ("embedding_error", "TEXT"),
+                )),
+            ):
+                for name, definition in status_columns:
+                    conn.execute(text(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {definition}"
+                    ))
             if added_task_statuses:
                 conn.execute(text("""
                     UPDATE videos
@@ -142,6 +171,12 @@ def migrate_db_columns():
                 ("transcript_error", "TEXT"),
                 ("frames_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
                 ("frames_error", "TEXT"),
+                ("ocr_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("ocr_error", "TEXT"),
+                ("description_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("description_error", "TEXT"),
+                ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("embedding_error", "TEXT"),
                 ("frame_interval", "INTEGER NOT NULL DEFAULT 10"),
             ]
             for col_name, col_type in video_task_columns:
@@ -186,11 +221,56 @@ def migrate_db_columns():
             if "preferences" not in existing_user_cols and "id" in existing_user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN preferences TEXT"))
 
-            # 6. Migrate video_frames table (add ocr_text column if missing)
+            # 6. Migrate frame and embedding resource statuses
             frames_result = conn.execute(text("PRAGMA table_info(video_frames)")).fetchall()
             existing_frames_cols = {row[1] for row in frames_result}
             if "ocr_text" not in existing_frames_cols:
                 conn.execute(text("ALTER TABLE video_frames ADD COLUMN ocr_text TEXT"))
+            for col_name, col_type in (
+                ("ocr_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("ocr_error", "TEXT"),
+                ("description_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("description_error", "TEXT"),
+                ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("embedding_error", "TEXT"),
+            ):
+                if col_name not in existing_frames_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE video_frames ADD COLUMN {col_name} {col_type}")
+                    )
+
+            chunk_result = conn.execute(text("PRAGMA table_info(transcript_chunks)")).fetchall()
+            existing_chunk_cols = {row[1] for row in chunk_result}
+            for col_name, col_type in (
+                ("embedding_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("embedding_error", "TEXT"),
+            ):
+                if col_name not in existing_chunk_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE transcript_chunks ADD COLUMN {col_name} {col_type}")
+                    )
+
+            for col_name, expression in (
+                ("ocr_status", "CASE WHEN ocr_text IS NOT NULL AND trim(ocr_text) != '' THEN 'ready' ELSE 'pending' END"),
+                ("description_status", "'pending'"),
+            ):
+                if col_name not in existing_frames_cols:
+                    conn.execute(text(
+                        f"UPDATE video_frames SET {col_name} = {expression}"
+                    ))
+
+            if "ocr_status" not in existing_video_cols:
+                conn.execute(text("""
+                    UPDATE videos SET ocr_status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM video_frames
+                            WHERE video_frames.video_id = videos.id
+                              AND video_frames.ocr_text IS NOT NULL
+                              AND trim(video_frames.ocr_text) != ''
+                        ) THEN 'ready' ELSE 'pending' END
+                """))
+            if "description_status" not in existing_video_cols:
+                conn.execute(text("UPDATE videos SET description_status = 'pending'"))
 
             # 7. Migrate conversations table (add user_id column if missing)
             conv_result = conn.execute(text("PRAGMA table_info(conversations)")).fetchall()

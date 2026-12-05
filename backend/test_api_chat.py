@@ -27,7 +27,6 @@ from app.api.endpoints import (
 from app.schemas.schemas import ChatRequest
 from app.services.ai_service import (
     CloudAIService,
-    GeminiAPIError,
     GroqAPIError,
     QuestionInterpretation,
     _is_valid_rag_answer,
@@ -36,7 +35,16 @@ from app.services.ai_service import (
     _sample_evenly_spaced,
     question_requests_visual_evidence,
 )
+from app.services.embedding_service import EMBEDDING_DIMENSION, serialize_embedding
 from app.services.rag_service import RAGService
+
+
+def _vector(vector):
+    return list(vector) + [0.0] * (EMBEDDING_DIMENSION - len(vector))
+
+
+def _stored_embedding(vector, text):
+    return serialize_embedding(_vector(vector), text)
 
 
 class RAGGenerationContractTests(unittest.TestCase):
@@ -146,8 +154,8 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
             {
                 "id": frame_id,
                 "timestamp_formatted": f"{frame_id // 60:02d}:{frame_id % 60:02d}",
-                "visual_description": f"frame {frame_id}",
-                "ocr_text": f"visible label {frame_id}",
+                "visual_description": f"Educational formula slide {frame_id}",
+                "ocr_text": f"Formula: x = {frame_id} + 1",
             }
             for frame_id in range(100)
         ]
@@ -184,7 +192,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         notes_prompt, quiz_prompt = [call.args[0] for call in generate.call_args_list]
         note_frame_lines = [
             line for line in notes_prompt.splitlines()
-            if line.startswith("- Frame #")
+            if line.startswith("Frame #")
         ]
         quiz_frame_lines = [
             line for line in quiz_prompt.split("LECTURE SLIDES / FRAMES:\n", 1)[1].splitlines()
@@ -195,13 +203,13 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         self.assertIn("Frame #0:", note_frame_lines[0])
         self.assertIn("Frame #99:", note_frame_lines[-1])
         self.assertFalse(any(" at [" in line for line in notes_prompt.splitlines()))
-        self.assertIn("Visible text (OCR): visible label 0", notes_prompt)
+        self.assertIn("Visible text (OCR): Formula: x = 0 + 1", notes_prompt)
         self.assertIn("Do not include video timestamps", notes_prompt)
         self.assertIn("Ignore decorative images", notes_prompt)
         self.assertIn("Preserve exact syntax, indentation, and line order", notes_prompt)
         self.assertIn("Return only the sections that contain useful content", notes_prompt)
-        self.assertIn("Slide description: frame 0", quiz_frame_lines[0])
-        self.assertIn("Slide description: frame 99", quiz_frame_lines[-1])
+        self.assertIn("Slide description: Educational formula slide 0", quiz_frame_lines[0])
+        self.assertIn("Slide description: Educational formula slide 99", quiz_frame_lines[-1])
 
     def test_study_notes_omit_empty_optional_sections_and_strip_timestamps(self):
         service = CloudAIService()
@@ -241,13 +249,16 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
             {7},
         )
 
-        self.assertEqual([note["section_key"] for note in notes], ["introduction", "code", "diagrams"])
+        self.assertEqual(
+            [note["section_key"] for note in notes],
+            ["introduction", "code", "code", "diagrams"],
+        )
         self.assertNotIn("00:", notes[0]["title"] + notes[0]["description"])
         self.assertEqual(notes[1]["code_snippet"], "def add(a, b):\n    return a + b")
         self.assertNotIn("01:20", notes[1]["code_explanation"])
-        self.assertEqual(notes[2]["frame_id"], 7)
+        self.assertEqual(notes[3]["frame_id"], 7)
 
-    def test_study_notes_fallback_uses_only_transcript_evidence(self):
+    def test_study_notes_generation_failure_does_not_fabricate_notes(self):
         service = CloudAIService()
         transcript = [{
             "timestamp_formatted": "00:30 – 00:45",
@@ -255,13 +266,8 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         }]
 
         with patch.object(service, "_get_groq_client", side_effect=RuntimeError("not configured")):
-            notes = service.generate_study_notes(transcript, "Integer Basics")
-
-        joined = "\n".join(note["title"] + "\n" + note["description"] for note in notes)
-        self.assertIn("whole number without a fractional part", joined)
-        self.assertIn("8 is an integer", joined)
-        self.assertNotIn("00:30", joined)
-        self.assertFalse(any(note["section_key"] in {"code", "diagrams"} for note in notes))
+            with self.assertRaises(RuntimeError):
+                service.generate_study_notes(transcript, "Integer Basics")
 
     def test_quiz_prompt_stays_within_budget_for_long_transcripts_and_frames(self):
         service = CloudAIService()
@@ -429,7 +435,12 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
 
         self.assertEqual(response, '{"ok": true}')
         self.assertEqual(client.chat.completions.create.call_count, 3)
-        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 1.0])
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(delays), 2)
+        self.assertGreaterEqual(delays[0], 0.5)
+        self.assertLessEqual(delays[0], 1.0)
+        self.assertGreaterEqual(delays[1], 1.0)
+        self.assertLessEqual(delays[1], 2.0)
 
     def test_service_unavailable_retries_then_raises_503(self):
         service = CloudAIService()
@@ -604,18 +615,14 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         self.assertIn("retrying text-mode JSON", "\n".join(logs.output))
         self.assertNotIn("sensitive generated content", "\n".join(logs.output))
 
-    def test_generation_requires_groq_key_and_does_not_use_gemini(self):
+    def test_generation_requires_groq_key_without_loading_a_provider(self):
         service = CloudAIService()
         service.groq_api_key = ""
-        with (
-            patch("google.genai.Client") as gemini_factory,
-            patch("groq.Groq") as groq_factory,
-        ):
+        with patch("groq.Groq") as groq_factory:
             with self.assertRaises(GroqAPIError) as error:
                 service._generate_json_response("prompt", "RAG answer")
 
         self.assertIn("GROQ_API_KEY", str(error.exception))
-        gemini_factory.assert_not_called()
         groq_factory.assert_not_called()
 
     def test_backend_dotenv_path_is_independent_of_process_working_directory(self):
@@ -971,7 +978,11 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
             ),
             patch(
                 "app.api.endpoints.cloud_ai_service.interpret_question",
-                side_effect=GeminiAPIError(429, "Question interpretation"),
+                side_effect=GroqAPIError(
+                    429,
+                    "Question interpretation",
+                    "Groq rate limit reached. Wait briefly, then try again.",
+                ),
             ),
         ):
             with self.assertRaises(HTTPException) as error:
@@ -1209,7 +1220,6 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         service = CloudAIService()
         service.groq_api_key = ""
         with (
-            patch.object(service, "is_configured", return_value=False),
             patch.object(service, "_generate_json_response") as generate_response,
         ):
             result = service.contextualize_question("How did they solve it?")
@@ -1429,163 +1439,10 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         self.assertIn("prior approach or state", prompt)
         self.assertIn("problems or pressures", prompt)
 
-    def test_embedding_results_are_reused_for_visual_retrieval_query(self):
-        service = CloudAIService()
-        client = Mock()
-        client.models.embed_content.return_value = SimpleNamespace(
-            embeddings=[
-                SimpleNamespace(values=[0.1, 0.2]),
-                SimpleNamespace(values=[0.3, 0.4]),
-            ]
-        )
 
-        with (
-            patch.object(service, "is_configured", return_value=True),
-            patch("google.genai.Client", return_value=client) as client_factory,
-            self.assertLogs("app.services.ai_service", level="INFO") as logs,
-        ):
-            first = service.generate_embeddings(["What is RAG?", "Define RAG"])
-            repeated = service.generate_embeddings(["What is RAG?"])
 
-        self.assertEqual(first[0], repeated[0])
-        client_factory.assert_called_once_with(api_key=service.api_key)
-        client.models.embed_content.assert_called_once()
-        self.assertIn("cache lookup", "\n".join(logs.output))
-        self.assertIn("hits=1", "\n".join(logs.output))
 
-    def test_embedding_rate_limit_fails_fast_and_suppresses_calls_during_cooldown(self):
-        service = CloudAIService()
-        client = Mock()
-        quota_error = RuntimeError("Gemini quota exhausted")
-        quota_error.status_code = 429
 
-        with (
-            patch.object(service, "is_configured", return_value=True),
-            patch("google.genai.Client", return_value=client),
-            patch("app.services.ai_service.time.sleep") as sleep,
-            self.assertLogs("app.services.ai_service", level="WARNING") as logs,
-        ):
-            client.models.embed_content.side_effect = quota_error
-            with self.assertRaises(GeminiAPIError) as first_error:
-                service.generate_embeddings(["first uncached query"])
-            with self.assertRaises(GeminiAPIError) as cooldown_error:
-                service.generate_embeddings(["second uncached query"])
-
-        self.assertEqual(first_error.exception.status_code, 429)
-        self.assertEqual(cooldown_error.exception.status_code, 429)
-        client.models.embed_content.assert_called_once()
-        sleep.assert_not_called()
-        log_output = "\n".join(logs.output)
-        self.assertIn("automatic_retries=0", log_output)
-        self.assertIn("reason=rate_limit_cooldown", log_output)
-        self.assertNotIn("first uncached query", log_output)
-        self.assertNotIn("second uncached query", log_output)
-
-    def test_embedding_service_unavailable_keeps_bounded_exponential_retry(self):
-        service = CloudAIService()
-        temporary_error = RuntimeError("temporarily unavailable")
-        temporary_error.status_code = 503
-        call = Mock(side_effect=[temporary_error, "recovered"])
-
-        with patch("app.services.ai_service.time.sleep") as sleep:
-            response = service._call_gemini_with_retry(
-                "Embeddings",
-                "gemini-embedding-001",
-                call,
-            )
-
-        self.assertEqual(response, "recovered")
-        self.assertEqual(call.call_count, 2)
-        sleep.assert_called_once_with(0.5)
-
-    def test_identical_concurrent_embedding_batches_share_one_api_call(self):
-        service = CloudAIService()
-        client = Mock()
-        entered_api = threading.Event()
-        release_api = threading.Event()
-
-        def embed_content(**_kwargs):
-            entered_api.set()
-            release_api.wait(timeout=2)
-            return SimpleNamespace(
-                embeddings=[SimpleNamespace(values=[0.1, 0.2])]
-            )
-
-        client.models.embed_content.side_effect = embed_content
-        with (
-            patch.object(service, "is_configured", return_value=True),
-            patch("google.genai.Client", return_value=client),
-        ):
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                first = executor.submit(service.generate_embeddings, ["same query"])
-                self.assertTrue(entered_api.wait(timeout=2))
-                second = executor.submit(service.generate_embeddings, ["same query"])
-                time.sleep(0.05)
-                release_api.set()
-                self.assertEqual(first.result(timeout=2), [[0.1, 0.2]])
-                self.assertEqual(second.result(timeout=2), [[0.1, 0.2]])
-
-        client.models.embed_content.assert_called_once()
-
-    def test_overlapping_concurrent_embedding_batches_embed_shared_text_once(self):
-        service = CloudAIService()
-        client = Mock()
-        first_call_started = threading.Event()
-        second_call_started = threading.Event()
-        release_first_call = threading.Event()
-        api_batches = []
-        api_batches_lock = threading.Lock()
-        vectors = {
-            "shared query": [0.1, 0.2],
-            "first-only query": [0.3, 0.4],
-            "second-only query": [0.5, 0.6],
-        }
-
-        def embed_content(*, contents, **_kwargs):
-            with api_batches_lock:
-                api_batches.append(list(contents))
-            if "first-only query" in contents:
-                first_call_started.set()
-                release_first_call.wait(timeout=2)
-            if "second-only query" in contents:
-                second_call_started.set()
-            return SimpleNamespace(
-                embeddings=[
-                    SimpleNamespace(values=vectors[text])
-                    for text in contents
-                ]
-            )
-
-        client.models.embed_content.side_effect = embed_content
-        with (
-            patch.object(service, "is_configured", return_value=True),
-            patch("google.genai.Client", return_value=client),
-        ):
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                first = executor.submit(
-                    service.generate_embeddings,
-                    ["shared query", "first-only query"],
-                )
-                self.assertTrue(first_call_started.wait(timeout=2))
-                second = executor.submit(
-                    service.generate_embeddings,
-                    ["shared query", "second-only query"],
-                )
-                self.assertTrue(second_call_started.wait(timeout=2))
-                release_first_call.set()
-
-                self.assertEqual(
-                    first.result(timeout=2),
-                    [vectors["shared query"], vectors["first-only query"]],
-                )
-                self.assertEqual(
-                    second.result(timeout=2),
-                    [vectors["shared query"], vectors["second-only query"]],
-                )
-
-        embedded_texts = [text for batch in api_batches for text in batch]
-        self.assertEqual(len(api_batches), 2)
-        self.assertEqual(embedded_texts.count("shared query"), 1)
 
     def test_answer_format_adapts_to_question_type_and_complexity(self):
         cases = [
@@ -2832,7 +2689,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=20.0,
                 timestamp_formatted="00:00 – 00:20",
                 text="The former strategy struggled to address the market.",
-                embedding=json.dumps([0.9, 0.0, 0.0]),
+                embedding=_stored_embedding(
+                    [0.9, 0.0, 0.0],
+                    "The former strategy struggled to address the market.",
+                ),
             ),
             SimpleNamespace(
                 id=2,
@@ -2842,7 +2702,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=80.0,
                 timestamp_formatted="01:00 – 01:20",
                 text="The old approach faced growing customer challenges.",
-                embedding=json.dumps([0.0, 0.9, 0.0]),
+                embedding=_stored_embedding(
+                    [0.0, 0.9, 0.0],
+                    "The old approach faced growing customer challenges.",
+                ),
             ),
             SimpleNamespace(
                 id=3,
@@ -2852,7 +2715,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=140.0,
                 timestamp_formatted="02:00 – 02:20",
                 text="The company adopted a new strategy to meet demand.",
-                embedding=json.dumps([0.0, 0.0, 0.9]),
+                embedding=_stored_embedding(
+                    [0.0, 0.0, 0.9],
+                    "The company adopted a new strategy to meet demand.",
+                ),
             ),
             SimpleNamespace(
                 id=4,
@@ -2862,17 +2728,24 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=200.0,
                 timestamp_formatted="03:00 – 03:20",
                 text="Unrelated closing remarks.",
-                embedding=json.dumps([0.0, 0.0, 0.0]),
+                embedding=_stored_embedding([0.0, 0.0, 0.0], "Unrelated closing remarks."),
             ),
         ]
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = chunks
-        query_vectors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        query_vectors = [
+            _vector([1.0, 0.0, 0.0]),
+            _vector([0.0, 1.0, 0.0]),
+            _vector([0.0, 0.0, 1.0]),
+        ]
 
-        with patch(
-            "app.services.rag_service.cloud_ai_service.generate_embeddings",
-            return_value=query_vectors,
-        ) as embed_queries:
+        with (
+            patch.object(RAGService, "index_video_transcripts", return_value=chunks),
+            patch(
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=query_vectors,
+            ) as embed_queries,
+        ):
             results = RAGService.retrieve_relevant_chunks(
                 video_id=8,
                 query=query,
@@ -2898,7 +2771,7 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=float(index * 30 + 20),
                 timestamp_formatted=f"00:{index:02d}",
                 text=f"Evidence for topic {index}.",
-                embedding=json.dumps([1.0, 0.0]),
+                embedding=_stored_embedding([1.0, 0.0], f"Evidence for topic {index}."),
             )
             for index in range(1, 9)
         ]
@@ -2906,9 +2779,12 @@ class SemanticRetrievalTests(unittest.TestCase):
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = chunks
 
-        with patch(
-            "app.services.rag_service.cloud_ai_service.generate_embeddings",
-            return_value=[[1.0, 0.0]] * (len(facets) + 1),
+        with (
+            patch.object(RAGService, "index_video_transcripts", return_value=chunks),
+            patch(
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=[_vector([1.0, 0.0])] * (len(facets) + 1),
+            ),
         ):
             results = RAGService.retrieve_relevant_chunks(
                 video_id=8,
@@ -2930,15 +2806,16 @@ class SemanticRetrievalTests(unittest.TestCase):
             end_time=20.0,
             timestamp_formatted="00:00 – 00:20",
             text="Unrelated content.",
-            embedding=json.dumps([0.0, 1.0]),
+            embedding=_stored_embedding([0.0, 1.0], "Unrelated content."),
         )
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = [chunk]
 
         with (
+            patch.object(RAGService, "index_video_transcripts", return_value=[chunk]),
             patch(
-                "app.services.rag_service.cloud_ai_service.generate_embeddings",
-                return_value=[[1.0, 0.0]],
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=[_vector([1.0, 0.0])],
             ),
             self.assertLogs("app.services.rag_service", level="INFO") as logs,
         ):
@@ -2964,7 +2841,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=120.0,
                 timestamp_formatted="01:45 – 02:00",
                 text="The head pointer stores the address of the first node.",
-                embedding=json.dumps([0.2, 0.98]),
+                embedding=_stored_embedding(
+                    [0.2, 0.98],
+                    "The head pointer stores the address of the first node.",
+                ),
             ),
             SimpleNamespace(
                 id=2,
@@ -2974,15 +2854,21 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=200.0,
                 timestamp_formatted="03:00 – 03:20",
                 text="The lecture then discusses an unrelated topic.",
-                embedding=json.dumps([0.1, 0.995]),
+                embedding=_stored_embedding(
+                    [0.1, 0.995],
+                    "The lecture then discusses an unrelated topic.",
+                ),
             ),
         ]
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = chunks
 
-        with patch(
-            "app.services.rag_service.cloud_ai_service.generate_embeddings",
-            return_value=[[1.0, 0.0]],
+        with (
+            patch.object(RAGService, "index_video_transcripts", return_value=chunks),
+            patch(
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=[_vector([1.0, 0.0])],
+            ),
         ):
             results = RAGService.retrieve_relevant_chunks(
                 video_id=8,
@@ -3016,15 +2902,21 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=50.0,
                 timestamp_formatted="00:30 – 00:50",
                 text="The head pointer stores the address of the first node.",
-                embedding=json.dumps([0.0, 1.0]),
+                embedding=_stored_embedding(
+                    [0.0, 1.0],
+                    "The head pointer stores the address of the first node.",
+                ),
             ),
         ]
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = chunks
 
-        with patch(
-            "app.services.rag_service.cloud_ai_service.generate_embeddings",
-            return_value=[[1.0, 0.0]],
+        with (
+            patch.object(RAGService, "index_video_transcripts", return_value=chunks),
+            patch(
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=[_vector([1.0, 0.0])],
+            ),
         ):
             results = RAGService.retrieve_relevant_chunks(
                 video_id=8,
@@ -3051,7 +2943,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=20.0,
                 timestamp_formatted="00:10 – 00:20",
                 text="Memory for the node is allocated by calling malloc.",
-                embedding=json.dumps([0.2, 0.98]),
+                embedding=_stored_embedding(
+                    [0.2, 0.98],
+                    "Memory for the node is allocated by calling malloc.",
+                ),
             ),
             SimpleNamespace(
                 id=2,
@@ -3061,7 +2956,10 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=40.0,
                 timestamp_formatted="00:30 – 00:40",
                 text="The current node's next pointer links to the new node.",
-                embedding=json.dumps([0.2, 0.98]),
+                embedding=_stored_embedding(
+                    [0.2, 0.98],
+                    "The current node's next pointer links to the new node.",
+                ),
             ),
             SimpleNamespace(
                 id=3,
@@ -3071,15 +2969,21 @@ class SemanticRetrievalTests(unittest.TestCase):
                 end_time=60.0,
                 timestamp_formatted="00:50 – 01:00",
                 text="A temp pointer moves through the list during traversal.",
-                embedding=json.dumps([0.2, 0.98]),
+                embedding=_stored_embedding(
+                    [0.2, 0.98],
+                    "A temp pointer moves through the list during traversal.",
+                ),
             ),
         ]
         db = Mock()
         db.query.return_value.filter.return_value.order_by.return_value.all.return_value = chunks
 
-        with patch(
-            "app.services.rag_service.cloud_ai_service.generate_embeddings",
-            return_value=[[1.0, 0.0]] * (len(facets) + 1),
+        with (
+            patch.object(RAGService, "index_video_transcripts", return_value=chunks),
+            patch(
+                "app.services.rag_service.embedding_service.generate_embeddings",
+                return_value=[_vector([1.0, 0.0])] * (len(facets) + 1),
+            ),
         ):
             results = RAGService.retrieve_relevant_chunks(
                 video_id=8,

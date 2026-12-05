@@ -21,7 +21,7 @@ The application is designed for high performance and low local resource consumpt
 ### 2. Timestamp-Grounded Multimodal RAG
 - Retrieve relevant information from lecture transcripts.
 - Process contextual transcript chunks with timestamps.
-- Generate embeddings using Google Gemini.
+- Generate normalized embeddings locally with Sentence Transformers.
 - AI-powered question answering using retrieved lecture context.
 - Provide relevant timestamps for answers.
 - Navigate directly to the corresponding video position.
@@ -39,6 +39,7 @@ The application is designed for high performance and low local resource consumpt
 - Generate concise, structured college notes from lecture transcripts and useful slide evidence.
 - Filter talking-head, empty, blurry, transition, irrelevant, and near-duplicate frames while retaining educational visuals.
 - Organize notes around relevant concepts, definitions, formulas, examples, code, diagrams, key points, and summaries.
+- Split long lectures into ordered requests using an 8,000 TPM default budget and tokenizer-based estimates; tune with `STUDY_NOTES_TPM_LIMIT`, `STUDY_NOTES_TPM_SAFETY_MARGIN`, `STUDY_NOTES_MAX_INPUT_TOKENS`, and `STUDY_NOTES_OUTPUT_TOKEN_RESERVE`.
 - Download complete notes as paginated PDF or editable Word (.docx), including tables, code, and relevant slide images.
 
 **Interactive Quiz Generator**
@@ -66,7 +67,7 @@ The application is designed for high performance and low local resource consumpt
 
 LearnLens AI is designed to reduce local hardware requirements through the following approaches:
 
-1. **Cloud-Based AI Processing:** Uses Google Gemini APIs for embeddings and language model generation instead of loading large AI models locally.
+1. **Local Embedding Processing:** Uses a cached Sentence Transformers model for embeddings and Groq for language generation.
 2. **SQLite Database:** Uses an embedded SQLite database with WAL mode to avoid a separate database server.
 3. **FFmpeg Processing:** Uses lightweight command-line subprocesses for video and audio processing.
 4. **React and Vite:** Uses a modern frontend development environment designed for efficient local execution.
@@ -85,8 +86,8 @@ Actual memory usage depends on video size, processing workload, browser usage, a
 | Backend | Python, FastAPI |
 | Database | SQLite |
 | ORM | SQLAlchemy |
-| AI Model | Google Gemini |
-| Embeddings | Google Gemini Embeddings |
+| AI Model | Groq |
+| Embeddings | Sentence Transformers (`all-MiniLM-L6-v2`) |
 | Video Processing | FFmpeg |
 | Speech Processing | Speech-to-Text |
 | OCR | Tesseract OCR |
@@ -174,7 +175,7 @@ Install the following software before running the application:
 3. npm.
 4. FFmpeg and FFprobe.
 5. Tesseract OCR.
-6. Google Gemini API Key.
+6. Groq API key for language generation.
 
 ### Install FFmpeg on Windows
 
@@ -203,12 +204,11 @@ Verify installation:
 tesseract --version
 ```
 
-### Get Google Gemini API Key
+### Get a Groq API Key
 
-1. Visit https://aistudio.google.com/
-2. Sign in with your Google account.
-3. Generate an API key.
-4. Store the key securely in your backend environment file.
+1. Visit https://console.groq.com/keys
+2. Create an API key.
+3. Store the key securely in your backend environment file.
 
 ---
 
@@ -258,12 +258,12 @@ Create the environment file:
 Copy-Item .env.example .env
 ```
 
-Open `backend/.env` and configure your Gemini API key using the variable name expected by your backend configuration.
+Open `backend/.env` and configure your Groq API key.
 
 Example:
 
 ```env
-GEMINI_API_KEY=your_actual_api_key
+GROQ_API_KEY=your_groq_api_key
 ```
 
 After setup, start the backend from the repository root (the folder containing `backend/`):
@@ -367,7 +367,7 @@ Students can understand concepts, ask questions, generate notes, practice quizze
 
 **Repository:** https://github.com/YaminiParasuraman/learningAssistent
 
-**Primary Technologies:** React, FastAPI, Python, SQLite, Google Gemini, FFmpeg
+**Primary Technologies:** React, FastAPI, Python, SQLite, Groq, Sentence Transformers, FFmpeg
 
 ---
 
