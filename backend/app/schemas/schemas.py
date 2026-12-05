@@ -173,6 +173,11 @@ class VideoResponse(BaseModel):
     duration: Optional[float] = None
     status: str
     error_message: Optional[str] = None
+    transcript_status: str = "pending"
+    transcript_error: Optional[str] = None
+    frames_status: str = "pending"
+    frames_error: Optional[str] = None
+    frame_interval: int = 10
     source_url: Optional[str] = None
     created_at: datetime
 
@@ -220,6 +225,11 @@ class ChatRequest(BaseModel):
     question: str
     top_k: Optional[int] = 3
     conversation_id: Optional[int] = None
+    answer_style: Optional[str] = "academic"
+    answer_length: Optional[str] = "medium"
+    show_timestamps: Optional[bool] = True
+    show_transcript_evidence: Optional[bool] = True
+    show_visual_evidence: Optional[bool] = True
 
 
 class ChatSourceResponse(BaseModel):
@@ -236,6 +246,7 @@ class ChatSourceResponse(BaseModel):
 class VisualEvidenceResponse(BaseModel):
     frame_id: int
     frame_index: int
+    video_id: Optional[int] = None
     timestamp: float
     timestamp_formatted: str
     image_url: str
@@ -249,6 +260,8 @@ class ChatResponse(BaseModel):
     explanation: str
     evidence: str
     timestamp: str
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
     video_title: str
     sources: List[ChatSourceResponse] = []
     found_in_lecture: bool = True

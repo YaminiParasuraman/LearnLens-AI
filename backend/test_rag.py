@@ -8,7 +8,7 @@ Tests all RAG requirements:
 4. Cosine similarity retrieval of top_k relevant evidence chunks.
 5. Grounded Q&A answering with AI explanation, evidence, timestamp, video title.
 6. Strict refusal for off-topic/out-of-domain queries:
-   "This information was not found in the uploaded lecture."
+   "I couldn't find enough information about that in the video."
 7. Source references attached to answers.
 8. End-to-end testing of POST /api/chat endpoint with 5+ test questions.
 """
@@ -32,8 +32,10 @@ def run_rag_tests():
     db = SessionLocal()
 
     try:
-        video = db.query(Video).filter(Video.id == 1).first()
-        assert video is not None, "Video with ID 1 must exist."
+        video = db.query(Video).filter(Video.title == "Introduction to Machine Learning").first()
+        if not video:
+            video = db.query(Video).first()
+        assert video is not None, "At least one video must exist in database."
         print(f"✅ Target Video: ID={video.id}, Title='{video.title}'")
 
         # 1. Verify Indexed Chunks in SQLite
@@ -81,13 +83,13 @@ def run_rag_tests():
                 "id": 5,
                 "question": "How do you bake a chocolate fudge cake at home?",
                 "expect_found": False,
-                "expected_exact": "This information was not found in the uploaded lecture."
+                "expected_exact": "I couldn't find enough information about that in the video."
             },
             {
                 "id": 6,
                 "question": "Who won the FIFA soccer world cup in 1998?",
                 "expect_found": False,
-                "expected_exact": "This information was not found in the uploaded lecture."
+                "expected_exact": "I couldn't find enough information about that in the video."
             }
         ]
 

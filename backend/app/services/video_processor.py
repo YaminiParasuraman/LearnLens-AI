@@ -4,13 +4,23 @@ import os
 import shutil
 import tempfile
 import threading
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
+from concurrent.futures import ThreadPoolExecutor
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.models.models import Video, Transcript, VideoFrame, StudyNote, Quiz, ProcessingJob
+from app.models.models import (
+    Video,
+    Transcript,
+    TranscriptChunk,
+    VideoFrame,
+    StudyNote,
+    Quiz,
+    ProcessingJob,
+)
 from app.utils.ffmpeg import extract_audio, extract_frames, get_video_duration, format_seconds
 from app.services.transcription_service import transcription_service
 from app.services.rag_service import rag_service
@@ -63,7 +73,7 @@ class VideoProcessorService:
     - Works correctly with Starlette BackgroundTasks which runs sync
       functions in a thread pool.
     - Extracts audio via FFmpeg to temporary file (Requirement 4 & 11).
-    - Extracts 30-second frames scaled to max 640px width (Requirement 5 & 6).
+    - Extracts frames at the requested interval, scaled for clear OCR and display.
     - Records frame timestamps and metadata in SQLite (Requirement 7).
     - Updates status: Uploaded -> Processing -> Completed / Failed (Requirement 8).
     """
@@ -71,19 +81,33 @@ class VideoProcessorService:
     def __init__(self):
         self._lock = threading.Lock()
         self._queue_lock = threading.Lock()
+        self._progress_lock = threading.Lock()
         self._active_videos = set()
+        self._active_frame_videos = set()
+        self._last_recorded_progress = {}
+        self._last_progress_heartbeat = {}
         self._executor = __import__("concurrent.futures").futures.ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="video_worker"
         )
+        self._task_executor = ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix="video_resource_worker",
+        )
 
-    def _run_with_lock(self, video_id: int, frame_interval: int = 15):
+    def _run_with_lock(self, video_id: int, frame_interval: int = 10):
         try:
             with self._lock:
                 self._process_video(video_id, frame_interval=frame_interval)
         finally:
             with self._queue_lock:
                 self._active_videos.discard(video_id)
+            self._clear_recorded_progress(video_id)
+
+    def _clear_recorded_progress(self, video_id: int):
+        with self._progress_lock:
+            self._last_recorded_progress.pop(video_id, None)
+            self._last_progress_heartbeat.pop(video_id, None)
 
     def _upsert_job(self, db, video_id: int, user_id: int = None, create_new: bool = False, **fields):
         """Create or update the active ProcessingJob record with a fresh heartbeat."""
@@ -99,15 +123,330 @@ class VideoProcessorService:
             job = ProcessingJob(video_id=video_id, user_id=user_id)
             db.add(job)
         for k, v in fields.items():
+            if k == "progress_percent":
+                v = max(int(job.progress_percent or 0), min(100, max(0, int(v))))
             setattr(job, k, v)
         job.last_heartbeat_at = datetime.utcnow()
         db.commit()
+        with self._progress_lock:
+            if "progress_percent" in fields:
+                self._last_recorded_progress[video_id] = max(
+                    self._last_recorded_progress.get(video_id, -1),
+                    int(job.progress_percent or 0),
+                )
+            self._last_progress_heartbeat[video_id] = time.monotonic()
         return job
 
-    def process_video_task(self, video_id: int, frame_interval: int = 15):
+    def _record_progress(self, video_id: int, progress_percent: float):
+        updated_progress = min(99, max(0, int(progress_percent)))
+        now = time.monotonic()
+        with self._progress_lock:
+            last_progress = self._last_recorded_progress.get(video_id, -1)
+            last_heartbeat = self._last_progress_heartbeat.get(video_id, 0)
+            if (
+                updated_progress <= last_progress
+                and now - last_heartbeat < 30
+            ):
+                return
+
+            db = SessionLocal()
+            try:
+                job = (
+                    db.query(ProcessingJob)
+                    .filter(ProcessingJob.video_id == video_id)
+                    .order_by(ProcessingJob.id.desc())
+                    .first()
+                )
+                if not job:
+                    return
+
+                persisted_progress = int(job.progress_percent or 0)
+                if (
+                    updated_progress <= persisted_progress
+                    and now - last_heartbeat < 30
+                ):
+                    self._last_recorded_progress[video_id] = max(
+                        last_progress,
+                        persisted_progress,
+                    )
+                    return
+
+                job.progress_percent = max(persisted_progress, updated_progress)
+                job.last_heartbeat_at = datetime.utcnow()
+                db.commit()
+                self._last_recorded_progress[video_id] = max(
+                    last_progress,
+                    int(job.progress_percent or 0),
+                )
+                self._last_progress_heartbeat[video_id] = now
+            except Exception as progress_error:
+                db.rollback()
+                logger.warning(
+                    "Could not update processing progress for video %s: %s",
+                    video_id,
+                    progress_error,
+                )
+            finally:
+                db.close()
+
+    def _set_resource_status(
+        self,
+        video_id: int,
+        resource: str,
+        status: str,
+        error: str = None,
+    ):
+        if resource not in ("transcript", "frames"):
+            raise ValueError(f"Unknown video resource status: {resource}")
+        db = SessionLocal()
+        try:
+            video = db.query(Video).filter(Video.id == video_id).first()
+            if not video:
+                return
+            setattr(video, f"{resource}_status", status)
+            setattr(video, f"{resource}_error", error)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "Could not update %s status for video %s",
+                resource,
+                video_id,
+            )
+        finally:
+            db.close()
+
+    def _process_youtube_frames(self, video_id: int, frame_interval: int):
+        db = SessionLocal()
+        yt_temp_dir = None
+        try:
+            video = db.query(Video).filter(Video.id == video_id).first()
+            if not video:
+                return
+            source_url = video.source_url or video.file_path
+            duration = video.duration
+            user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
+            frames_dir = settings.frames_path / user_id_folder / str(video_id)
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            for old_frame in frames_dir.glob("frame_*.jpg"):
+                old_frame.unlink(missing_ok=True)
+            db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete(
+                synchronize_session=False
+            )
+            db.commit()
+            db.expunge(video)
+            db.close()
+            db = None
+
+            yt_temp_dir = tempfile.mkdtemp(prefix=f"rag_yt_frames_{video_id}_")
+            yt_video_template = os.path.join(yt_temp_dir, "video.%(ext)s")
+            if not download_youtube_video(source_url, yt_video_template):
+                raise RuntimeError("Unable to download a video stream for frame extraction.")
+            candidate_videos = list(Path(yt_temp_dir).glob("video.*"))
+            if not candidate_videos:
+                raise RuntimeError("Video download completed without creating a video file.")
+
+            frames_meta = extract_frames(
+                video_path=candidate_videos[0],
+                output_dir=frames_dir,
+                interval_seconds=max(1, int(frame_interval)),
+                max_width=settings.FRAME_MAX_WIDTH,
+                duration_seconds=duration,
+                progress_callback=lambda progress: self._record_progress(
+                    video_id,
+                    15 + 65 * progress,
+                ),
+            )
+            if not frames_meta:
+                raise RuntimeError("Frame extraction completed without producing any frames.")
+
+            db = SessionLocal()
+            video_exists = db.query(Video.id).filter(Video.id == video_id).first()
+            if not video_exists:
+                return
+            for frame in frames_meta:
+                db.add(VideoFrame(
+                    video_id=video_id,
+                    frame_index=frame["frame_index"],
+                    timestamp=frame["timestamp"],
+                    timestamp_formatted=frame["timestamp_formatted"],
+                    filename=frame["filename"],
+                    file_path=frame["file_path"],
+                ))
+            db.commit()
+            self._set_resource_status(video_id, "frames", "ready")
+
+            if ocr_service.is_available:
+                try:
+                    saved_frames = (
+                        db.query(VideoFrame)
+                        .filter(VideoFrame.video_id == video_id)
+                        .order_by(VideoFrame.frame_index.asc())
+                        .all()
+                    )
+                    for frame_index, frame in enumerate(saved_frames):
+                        frame.ocr_text = ocr_service.extract_text_from_frame(
+                            Path(frame.file_path)
+                        )
+                        self._record_progress(
+                            video_id,
+                            80 + 8 * (frame_index + 1) / len(saved_frames),
+                        )
+                    db.commit()
+                except Exception as ocr_error:
+                    db.rollback()
+                    logger.warning(
+                        "OCR failed for YouTube video %s: %s",
+                        video_id,
+                        ocr_error,
+                    )
+
+            try:
+                rag_service.index_video_frames(video_id, db)
+            except Exception as indexing_error:
+                db.rollback()
+                logger.warning(
+                    "Failed to auto-index visual frames for YouTube video %s: %s",
+                    video_id,
+                    indexing_error,
+                )
+            logger.info(
+                "Extracted %s frames for YouTube video %s at %s-second intervals.",
+                len(frames_meta),
+                video_id,
+                frame_interval,
+            )
+        except Exception as frame_error:
+            if db is not None:
+                db.rollback()
+            self._set_resource_status(
+                video_id,
+                "frames",
+                "failed",
+                str(frame_error),
+            )
+            logger.exception(
+                "Frame extraction failed for YouTube video %s",
+                video_id,
+            )
+        finally:
+            if db is not None:
+                db.close()
+            if yt_temp_dir:
+                shutil.rmtree(yt_temp_dir, ignore_errors=True)
+
+    def _process_local_frames(
+        self,
+        video_id: int,
+        video_path: Path,
+        duration: float,
+        frame_interval: int,
+    ):
+        db = SessionLocal()
+        try:
+            video = db.query(Video).filter(Video.id == video_id).first()
+            if not video:
+                return
+            user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
+            frames_dir = settings.frames_path / user_id_folder / str(video_id)
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            for old_frame in frames_dir.glob("frame_*.jpg"):
+                old_frame.unlink(missing_ok=True)
+            db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete(
+                synchronize_session=False
+            )
+            db.commit()
+            db.close()
+            db = None
+
+            frames_meta = extract_frames(
+                video_path=video_path,
+                output_dir=frames_dir,
+                interval_seconds=max(1, int(frame_interval)),
+                max_width=settings.FRAME_MAX_WIDTH,
+                duration_seconds=duration,
+                progress_callback=lambda progress: self._record_progress(
+                    video_id,
+                    5 + 65 * progress,
+                ),
+            )
+            if not frames_meta:
+                raise RuntimeError("Frame extraction completed without producing any frames.")
+
+            db = SessionLocal()
+            if not db.query(Video.id).filter(Video.id == video_id).first():
+                return
+            db.add_all([
+                VideoFrame(
+                    video_id=video_id,
+                    frame_index=frame["frame_index"],
+                    timestamp=frame["timestamp"],
+                    timestamp_formatted=frame["timestamp_formatted"],
+                    filename=frame["filename"],
+                    file_path=frame["file_path"],
+                )
+                for frame in frames_meta
+            ])
+            db.commit()
+            self._set_resource_status(video_id, "frames", "ready")
+
+            if ocr_service.is_available:
+                try:
+                    saved_frames = (
+                        db.query(VideoFrame)
+                        .filter(VideoFrame.video_id == video_id)
+                        .order_by(VideoFrame.frame_index.asc())
+                        .all()
+                    )
+                    for frame_index, frame in enumerate(saved_frames):
+                        frame.ocr_text = ocr_service.extract_text_from_frame(
+                            Path(frame.file_path)
+                        )
+                        self._record_progress(
+                            video_id,
+                            70 + 10 * (frame_index + 1) / len(saved_frames),
+                        )
+                    db.commit()
+                except Exception as ocr_error:
+                    db.rollback()
+                    logger.warning(
+                        "OCR failed for video %s: %s",
+                        video_id,
+                        ocr_error,
+                    )
+
+            try:
+                rag_service.index_video_frames(video_id, db)
+            except Exception as indexing_error:
+                db.rollback()
+                logger.warning(
+                    "Failed to auto-index visual frames for video %s: %s",
+                    video_id,
+                    indexing_error,
+                )
+            logger.info(
+                "Extracted %s frames for video %s at %s-second intervals.",
+                len(frames_meta),
+                video_id,
+                frame_interval,
+            )
+        except Exception as frame_error:
+            if db is not None:
+                db.rollback()
+            self._set_resource_status(
+                video_id,
+                "frames",
+                "failed",
+                str(frame_error),
+            )
+            logger.exception("Frame extraction failed for video %s", video_id)
+        finally:
+            if db is not None:
+                db.close()
+
+    def process_video_task(self, video_id: int, frame_interval: int = 10):
         """
-        Lightweight, bounded background job queue (1 worker for 8 GB RAM).
-        Prevents duplicate jobs for the same video_id and returns immediately.
+        Queue one processing run per video and return immediately.
         """
         with self._queue_lock:
             if video_id in self._active_videos:
@@ -117,36 +456,316 @@ class VideoProcessorService:
         db = SessionLocal()
         try:
             video = db.query(Video).filter(Video.id == video_id).first()
+            if not video:
+                logger.warning("Cannot process missing video %s.", video_id)
+                with self._queue_lock:
+                    self._active_videos.discard(video_id)
+                return
+
+            existing_job = (
+                db.query(ProcessingJob)
+                .filter(ProcessingJob.video_id == video_id)
+                .order_by(ProcessingJob.id.desc())
+                .first()
+            )
+            has_recent_heartbeat = (
+                existing_job
+                and existing_job.last_heartbeat_at
+                and datetime.utcnow() - existing_job.last_heartbeat_at < timedelta(minutes=3)
+            )
+            if (
+                existing_job
+                and existing_job.status in ("queued", "processing")
+                and has_recent_heartbeat
+            ):
+                logger.info(
+                    "Video %s already has an active processing job; skipping duplicate.",
+                    video_id,
+                )
+                with self._queue_lock:
+                    self._active_videos.discard(video_id)
+                return
+
+            transcripts_exist = (
+                db.query(Transcript.id)
+                .filter(Transcript.video_id == video_id)
+                .first()
+                is not None
+            )
+            transcript_chunks_exist = (
+                db.query(TranscriptChunk.id)
+                .filter(TranscriptChunk.video_id == video_id)
+                .first()
+                is not None
+            )
+            frames_exist = (
+                db.query(VideoFrame.id)
+                .filter(VideoFrame.video_id == video_id)
+                .first()
+                is not None
+            )
+            if (
+                video.status == "Completed"
+                and video.transcript_status == "ready"
+                and video.frames_status == "ready"
+                and transcripts_exist
+                and transcript_chunks_exist
+                and frames_exist
+                and int(video.frame_interval or 10) == int(frame_interval)
+            ):
+                logger.info(
+                    "Video %s and its resources are already ready; skipping duplicate.",
+                    video_id,
+                )
+                with self._queue_lock:
+                    self._active_videos.discard(video_id)
+                return
+            if not (
+                video.transcript_status == "ready"
+                and transcripts_exist
+                and transcript_chunks_exist
+            ):
+                video.transcript_status = "processing"
+                video.transcript_error = None
+            if not (
+                video.frames_status == "ready"
+                and frames_exist
+                and int(video.frame_interval or 10) == int(frame_interval)
+            ):
+                video.frames_status = "processing"
+                video.frames_error = None
+                video.frame_interval = max(1, min(120, int(frame_interval)))
+            db.commit()
             self._upsert_job(
                 db,
                 video_id,
-                user_id=video.owner_user_id if video else None,
+                user_id=video.owner_user_id,
                 create_new=True,
                 status="queued",
                 current_stage="Queued for processing",
                 started_at=None,
                 ended_at=None,
                 elapsed_seconds=0,
+                progress_percent=0,
                 error_message=None,
             )
         except Exception:
-            pass
+            db.rollback()
+            with self._queue_lock:
+                self._active_videos.discard(video_id)
+            logger.exception("Could not queue processing for video %s.", video_id)
+            raise
         finally:
             db.close()
         self._executor.submit(self._run_with_lock, video_id, frame_interval)
 
-    def _process_video(self, video_id: int, frame_interval: int = 30):
+    def reextract_video_frames(self, video_id: int, frame_interval: int) -> bool:
+        interval = max(1, min(120, int(frame_interval)))
+        with self._queue_lock:
+            if (
+                video_id in self._active_videos
+                or video_id in self._active_frame_videos
+            ):
+                return False
+            self._active_frame_videos.add(video_id)
+
+        db = SessionLocal()
+        try:
+            video = db.query(Video).filter(Video.id == video_id).first()
+            if not video or video.status != "Completed":
+                raise ValueError("Frames can only be re-extracted after the video is ready.")
+            if video.frames_status == "processing":
+                with self._queue_lock:
+                    self._active_frame_videos.discard(video_id)
+                return False
+
+            is_youtube = (
+                video.mime_type == "video/youtube"
+                or bool(video.source_url and (
+                    "youtube.com" in video.source_url
+                    or "youtu.be" in video.source_url
+                ))
+            )
+            video_path = video.file_path
+            duration = video.duration or 60.0
+            video.frame_interval = interval
+            video.frames_status = "processing"
+            video.frames_error = None
+            db.commit()
+        except Exception:
+            db.rollback()
+            with self._queue_lock:
+                self._active_frame_videos.discard(video_id)
+            raise
+        finally:
+            db.close()
+
+        try:
+            self._task_executor.submit(
+                self._run_frame_reextract,
+                video_id,
+                interval,
+                is_youtube,
+                video_path,
+                duration,
+            )
+        except Exception:
+            self._set_resource_status(
+                video_id,
+                "frames",
+                "failed",
+                "Unable to start frame extraction.",
+            )
+            with self._queue_lock:
+                self._active_frame_videos.discard(video_id)
+            logger.exception("Could not start frame re-extraction for video %s", video_id)
+            raise
+        return True
+
+    def _run_frame_reextract(
+        self,
+        video_id: int,
+        frame_interval: int,
+        is_youtube: bool,
+        video_path: str,
+        duration: float,
+    ):
+        try:
+            if is_youtube:
+                self._process_youtube_frames(video_id, frame_interval)
+            else:
+                self._process_local_frames(
+                    video_id,
+                    Path(video_path),
+                    duration,
+                    frame_interval,
+                )
+        finally:
+            with self._queue_lock:
+                self._active_frame_videos.discard(video_id)
+            self._clear_recorded_progress(video_id)
+
+    def _finalize_processing_job(self, db, video_id: int, elapsed_seconds: int):
+        video = db.query(Video).filter(Video.id == video_id).first()
+        if not video:
+            raise RuntimeError(f"Video {video_id} was removed before processing finished.")
+        db.refresh(video)
+
+        transcript_count = (
+            db.query(Transcript)
+            .filter(Transcript.video_id == video_id)
+            .count()
+        )
+        frame_count = (
+            db.query(VideoFrame)
+            .filter(VideoFrame.video_id == video_id)
+            .count()
+        )
+        failures = []
+
+        if transcript_count == 0 or video.transcript_status != "ready":
+            transcript_error = video.transcript_error
+            if transcript_count == 0:
+                transcript_error = transcript_error or "No transcript segments were saved."
+            elif video.transcript_status != "failed":
+                transcript_error = transcript_error or "Transcript processing did not reach ready state."
+            video.transcript_status = "failed"
+            video.transcript_error = transcript_error
+            failures.append(f"Transcript: {transcript_error}")
+
+        if frame_count == 0 or video.frames_status != "ready":
+            frames_error = video.frames_error
+            if frame_count == 0:
+                frames_error = frames_error or "No video frames were saved."
+            elif video.frames_status != "failed":
+                frames_error = frames_error or "Frame processing did not reach ready state."
+            video.frames_status = "failed"
+            video.frames_error = frames_error
+            failures.append(f"Frames: {frames_error}")
+
+        if failures:
+            error_message = "Required video resources are incomplete. " + " ".join(failures)
+            video.status = "Failed"
+            video.error_message = error_message
+            db.commit()
+            self._upsert_job(
+                db,
+                video_id,
+                status="failed",
+                ended_at=datetime.utcnow(),
+                elapsed_seconds=elapsed_seconds,
+                current_stage="Required transcript/frame processing failed",
+                error_message=error_message,
+            )
+            logger.error(
+                "Video %s was not marked completed: %s transcripts and %s frames saved. %s",
+                video_id,
+                transcript_count,
+                frame_count,
+                error_message,
+            )
+            return False, transcript_count, frame_count
+
+        video.status = "Completed"
+        video.error_message = None
+        db.commit()
+        self._upsert_job(
+            db,
+            video_id,
+            status="completed",
+            ended_at=datetime.utcnow(),
+            elapsed_seconds=elapsed_seconds,
+            progress_percent=100,
+            current_stage="Processing completed",
+            error_message=None,
+        )
+        return True, transcript_count, frame_count
+
+    def _process_video(self, video_id: int, frame_interval: int = 10):
         import time as _time
         t_total_start = _time.perf_counter()
         db = SessionLocal()
         temp_dir = None
+        video_ready = False
+        youtube_frames_future = None
+        local_frames_future = None
         try:
             video = db.query(Video).filter(Video.id == video_id).first()
             if not video:
                 logger.warning(f"Video {video_id} not found for processing.")
                 return
+            frame_interval = max(
+                1,
+                min(120, int(video.frame_interval or frame_interval)),
+            )
+            existing_frame_records = (
+                db.query(VideoFrame)
+                .filter(VideoFrame.video_id == video_id)
+                .order_by(VideoFrame.frame_index.asc())
+                .all()
+            )
+            reuse_frames = (
+                video.frames_status == "ready"
+                and bool(existing_frame_records)
+                and all(Path(frame.file_path).is_file() for frame in existing_frame_records)
+            )
+            existing_transcripts = (
+                db.query(Transcript)
+                .filter(Transcript.video_id == video_id)
+                .order_by(Transcript.start_time.asc())
+                .all()
+            )
+            existing_chunks = (
+                db.query(TranscriptChunk.id)
+                .filter(TranscriptChunk.video_id == video_id)
+                .first()
+            )
+            reuse_transcripts = (
+                video.transcript_status == "ready"
+                and bool(existing_transcripts)
+                and existing_chunks is not None
+            )
 
-            # Update status to Processing
             video.status = "Processing"
             video.error_message = None
             db.commit()
@@ -158,6 +777,7 @@ class VideoProcessorService:
                 started_at=datetime.utcnow(),
                 ended_at=None,
                 elapsed_seconds=0,
+                progress_percent=2,
                 current_stage="Extracting audio",
                 error_message=None,
             )
@@ -171,6 +791,8 @@ class VideoProcessorService:
                 if not yt_id:
                     raise ValueError("Could not extract a valid 11-character YouTube video ID from the provided URL.")
 
+                video_ready = True
+
                 # 1. Fetch public metadata (title, duration)
                 try:
                     meta = fetch_youtube_metadata(video.source_url or video.file_path)
@@ -180,15 +802,39 @@ class VideoProcessorService:
                         video.duration = meta["duration"]
                     db.commit()
                 except Exception as meta_err:
+                    db.rollback()
                     logger.warning(f"Failed to fetch YouTube metadata for {video_id}: {meta_err}")
+                if not reuse_frames:
+                    youtube_frames_future = self._task_executor.submit(
+                        self._process_youtube_frames,
+                        video_id,
+                        frame_interval,
+                    )
 
                 # 2. Extract Captions / Transcripts
-                self._upsert_job(db, video_id, current_stage="Generating transcript")
+                self._upsert_job(
+                    db,
+                    video_id,
+                    current_stage="Generating transcript",
+                    progress_percent=5,
+                )
                 segments = None
-                try:
-                    segments = fetch_youtube_captions(yt_id)
-                except Exception as cap_err:
-                    logger.warning(f"YouTube captions extraction failed for {yt_id}: {cap_err}")
+                if reuse_transcripts:
+                    segments = [
+                        {
+                            "segment_id": transcript.segment_id,
+                            "start_time": transcript.start_time,
+                            "end_time": transcript.end_time,
+                            "text": transcript.text,
+                            "source_type": transcript.source_type or "youtube_captions",
+                        }
+                        for transcript in existing_transcripts
+                    ]
+                else:
+                    try:
+                        segments = fetch_youtube_captions(yt_id)
+                    except Exception as cap_err:
+                        logger.warning(f"YouTube captions extraction failed for {yt_id}: {cap_err}")
 
                 # 3. Fallback: Download audio only if captions unavailable
                 if not segments:
@@ -204,7 +850,10 @@ class VideoProcessorService:
                         stt_segments = transcription_service.transcribe_audio(
                             audio_path=target_audio,
                             video_title=video.title,
-                            duration=video.duration or 60.0
+                            duration=video.duration or 60.0,
+                            progress_callback=lambda progress: self._record_progress(
+                                video_id, 5 + 10 * progress
+                            ),
                         )
                         if stt_segments:
                             for s in stt_segments:
@@ -218,143 +867,100 @@ class VideoProcessorService:
                     )
 
                 # Clear old transcripts and save new segments
-                db.query(Transcript).filter(Transcript.video_id == video_id).delete()
-                for seg in segments:
-                    transcript_rec = Transcript(
-                        video_id=video_id,
-                        segment_id=seg.get("segment_id", f"#{int(seg['start_time'])}"),
-                        start_time=float(seg["start_time"]),
-                        end_time=float(seg["end_time"]),
-                        text=seg["text"],
-                        source_type=seg.get("source_type", "youtube_captions")
-                    )
-                    db.add(transcript_rec)
-                db.commit()
+                if not reuse_transcripts:
+                    db.query(Transcript).filter(Transcript.video_id == video_id).delete()
+                    for seg in segments:
+                        transcript_rec = Transcript(
+                            video_id=video_id,
+                            segment_id=seg.get("segment_id", f"#{int(seg['start_time'])}"),
+                            start_time=float(seg["start_time"]),
+                            end_time=float(seg["end_time"]),
+                            text=seg["text"],
+                            source_type=seg.get("source_type", "youtube_captions")
+                        )
+                        db.add(transcript_rec)
+                db.flush()  # Use flush to keep session alive for subsequent operations
                 logger.info(f"Saved {len(segments)} YouTube transcript segments for video {video_id}")
 
-                # 4. Extract frames from YouTube video if legitimately accessible
-                base_interval = max(30, frame_interval if frame_interval else 30)
-                interval = max(base_interval, int((video.duration or 0) / 20)) if video.duration else base_interval
-                # Store frames in user-isolated folder if owner exists, else fallback to video_id
-                user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
-                frames_dir = settings.frames_path / user_id_folder / str(video_id)
-                frames_dir.mkdir(parents=True, exist_ok=True)
-                for old_frame in frames_dir.glob("frame_*.jpg"):
-                    try:
-                        old_frame.unlink()
-                    except Exception:
-                        pass
-                db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete()
-                db.commit()
-
-                try:
-                    self._upsert_job(db, video_id, current_stage="Extracting video frames")
-                    logger.info(f"Extracting frames for YouTube video {video_id} (interval={interval}s)...")
-                    yt_temp_dir = tempfile.mkdtemp(prefix=f"rag_yt_frames_{video_id}_")
-                    yt_video_template = os.path.join(yt_temp_dir, "video.%(ext)s")
-                    download_video_ok = download_youtube_video(video.source_url or video.file_path, yt_video_template)
-                    if download_video_ok:
-                        candidate_vids = list(Path(yt_temp_dir).glob("video.*"))
-                        if candidate_vids and candidate_vids[0].exists():
-                            yt_video_file = candidate_vids[0]
-                            frames_meta = extract_frames(
-                                video_path=yt_video_file,
-                                output_dir=frames_dir,
-                                interval_seconds=interval,
-                                max_width=640
-                            )
-                            for f in frames_meta:
-                                frame_record = VideoFrame(
-                                    video_id=video_id,
-                                    frame_index=f["frame_index"],
-                                    timestamp=f["timestamp"],
-                                    timestamp_formatted=f["timestamp_formatted"],
-                                    filename=f["filename"],
-                                    file_path=f["file_path"]
-                                )
-                                db.add(frame_record)
-                            db.commit()
-                            logger.info(f"Saved {len(frames_meta)} extracted frames for YouTube video {video_id}")
-
-                            # 4b. Perform lightweight Tesseract OCR on extracted frames
-                            if ocr_service.is_available:
-                                self._upsert_job(db, video_id, current_stage="Performing OCR")
-                                logger.info(f"Running Tesseract OCR on {len(frames_meta)} frames for YouTube video {video_id}...")
-                                saved_frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
-                                previous_ocr_text = None
-                                ocr_detected_count = 0
-                                for frame_rec in saved_frames:
-                                    f_path = Path(frame_rec.file_path)
-                                    extracted_text = ocr_service.extract_text_from_frame(f_path)
-                                    # Filter duplicate consecutive frame text to keep OCR clean
-                                    if extracted_text and extracted_text == previous_ocr_text:
-                                        frame_rec.ocr_text = None
-                                    else:
-                                        frame_rec.ocr_text = extracted_text
-                                        if extracted_text:
-                                            previous_ocr_text = extracted_text
-                                            ocr_detected_count += 1
-                                db.commit()
-                                logger.info(f"Tesseract OCR completed for video {video_id}: text detected on {ocr_detected_count} frames.")
-                    # Clean up downloaded temporary video
-                    shutil.rmtree(yt_temp_dir, ignore_errors=True)
-                except Exception as frame_err:
-                    logger.warning(f"Could not extract visual frames for YouTube video {video_id}: {frame_err}")
-
-                # Index RAG chunks (transcripts and frames)
-                self._upsert_job(db, video_id, current_stage="Creating embeddings")
-                try:
-                    rag_service.index_video_transcripts(video_id, db)
-                except Exception as rag_err:
-                    logger.warning(f"Failed to auto-index RAG chunks for YouTube video {video_id}: {rag_err}")
-
-                self._upsert_job(db, video_id, current_stage="Building RAG index")
-                try:
-                    rag_service.index_video_frames(video_id, db)
-                except Exception as frame_rag_err:
-                    logger.warning(f"Failed to auto-index visual frames for YouTube video {video_id}: {frame_rag_err}")
-
-                # Mark Completed
-                video.status = "Completed"
-                video.error_message = None
-                db.commit()
-                total_elapsed = int(_time.perf_counter() - t_total_start)
+                # YouTube frame work is performed by the separate background task.
+                # Index the transcript before marking it ready for AI questions.
                 self._upsert_job(
                     db,
                     video_id,
-                    status="completed",
-                    ended_at=datetime.utcnow(),
-                    elapsed_seconds=total_elapsed,
-                    current_stage="Processing completed",
-                    error_message=None,
+                    current_stage="Creating embeddings",
+                    progress_percent=90,
                 )
-                logger.info(f"Successfully processed YouTube video {video_id}.")
+                try:
+                    chunks = rag_service.index_video_transcripts(video_id, db)
+                    if not chunks:
+                        raise ValueError(
+                            "Transcript was generated but could not be indexed for AI questions."
+                        )
+                    self._set_resource_status(video_id, "transcript", "ready")
+                except Exception as rag_err:
+                    db.rollback()
+                    self._set_resource_status(
+                        video_id,
+                        "transcript",
+                        "failed",
+                        str(rag_err),
+                    )
+                    logger.exception(
+                        "Failed to auto-index transcript chunks for YouTube video %s",
+                        video_id,
+                    )
+
+                if youtube_frames_future:
+                    youtube_frames_future.result()
+                total_elapsed = int(_time.perf_counter() - t_total_start)
+                completed, transcript_count, frames_count = self._finalize_processing_job(
+                    db,
+                    video_id,
+                    total_elapsed,
+                )
+                if completed:
+                    logger.info(
+                        "Successfully processed YouTube video %s: %s transcript segments and %s frames.",
+                        video_id,
+                        transcript_count,
+                        frames_count,
+                    )
                 return
 
             # ─── CASE B: Local Uploaded Video File Processing ─────────────────
             video_path = Path(video.file_path)
-            if not video_path.exists():
+            if not video_path.is_file() or video_path.stat().st_size == 0:
                 raise FileNotFoundError(f"Source video file not found at {video_path}")
 
-            # 1. Probe duration if missing
-            if not video.duration or video.duration <= 0:
-                probed_duration = get_video_duration(video_path)
-                video.duration = probed_duration or 60.0
-                db.commit()
+            video_ready = True
 
-            # 2 & 3. Run Audio+Transcription and FrameExtraction+OCR concurrently (max_workers=2 for 8 GB RAM)
+            # 1. Probe duration in the background after the player becomes available.
+            if not video.duration or video.duration <= 0:
+                try:
+                    video.duration = get_video_duration(video_path)
+                    db.commit()
+                except Exception as duration_error:
+                    db.rollback()
+                    logger.warning(
+                        "Could not read duration for video %s: %s",
+                        video_id,
+                        duration_error,
+                    )
+
+            # Start frame work independently so its completion cannot delay transcript status.
             temp_dir = tempfile.mkdtemp(prefix=f"rag_video_{video_id}_")
             temp_audio_path = Path(temp_dir) / "extracted_audio.wav"
+            interval = max(1, int(frame_interval))
+            video_duration = video.duration or 60.0
+            if not reuse_frames:
+                local_frames_future = self._task_executor.submit(
+                    self._process_local_frames,
+                    video_id,
+                    video_path,
+                    video_duration,
+                    interval,
+                )
 
-            user_id_folder = str(video.owner_user_id) if video.owner_user_id else "global"
-            frames_dir = settings.frames_path / user_id_folder / str(video_id)
-            frames_dir.mkdir(parents=True, exist_ok=True)
-            for old_frame in frames_dir.glob("frame_*.jpg"):
-                old_frame.unlink()
-            db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete()
-            db.commit()
-
-            existing_transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).all()
             has_real_transcripts = False
             if existing_transcripts:
                 mock_patterns = [
@@ -369,64 +975,40 @@ class VideoProcessorService:
                 has_real_transcripts = not is_mock
                 if is_mock:
                     db.query(Transcript).filter(Transcript.video_id == video_id).delete()
-                    db.commit()
+                    db.flush()  # Use flush to keep session alive for subsequent updates
 
-            adaptive_interval = max(
-                settings.FRAME_INTERVAL_SECONDS,
-                int((video.duration or 0) / 20)
-            ) if video.duration else settings.FRAME_INTERVAL_SECONDS
-
-            def _run_audio_and_stt():
-                if has_real_transcripts:
-                    return []
-                extract_audio(video_path, temp_audio_path)
-                logger.info(f"Audio extracted for video {video_id}")
-                return transcription_service.transcribe_audio(
-                    audio_path=temp_audio_path,
-                    video_title=video.title,
-                    duration=video.duration or 60.0
-                )
-
-            def _run_frames_and_ocr():
-                f_meta = extract_frames(
-                    video_path=video_path,
-                    output_dir=frames_dir,
-                    interval_seconds=adaptive_interval,
-                    max_width=settings.FRAME_MAX_WIDTH
-                )
-                logger.info(f"Extracted {len(f_meta)} frames for video {video_id}")
-                if ocr_service.is_available and f_meta:
-                    prev_ocr = None
-                    for item in f_meta:
-                        txt = ocr_service.extract_text_from_frame(Path(item["file_path"]))
-                        if txt and txt == prev_ocr:
-                            item["ocr_text"] = None
-                        else:
-                            item["ocr_text"] = txt
-                            if txt:
-                                prev_ocr = txt
-                return f_meta
-
-            from concurrent.futures import ThreadPoolExecutor
-            self._upsert_job(db, video_id, current_stage="Generating transcript & extracting video frames")
-            with ThreadPoolExecutor(max_workers=2) as pipeline_pool:
-                fut_audio = pipeline_pool.submit(_run_audio_and_stt)
-                fut_frames = pipeline_pool.submit(_run_frames_and_ocr)
-                segments = fut_audio.result()
-                frames_meta = fut_frames.result()
-
-            # 4. Persist frames + OCR results on main DB session
-            for f in frames_meta:
-                db.add(VideoFrame(
-                    video_id=video_id,
-                    frame_index=f["frame_index"],
-                    timestamp=f["timestamp"],
-                    timestamp_formatted=f["timestamp_formatted"],
-                    filename=f["filename"],
-                    file_path=f["file_path"],
-                    ocr_text=f.get("ocr_text")
-                ))
-            db.commit()
+            video_title = video.title
+            self._upsert_job(
+                db,
+                video_id,
+                current_stage="Generating transcript",
+                progress_percent=5,
+            )
+            segments = []
+            if not has_real_transcripts:
+                try:
+                    extract_audio(video_path, temp_audio_path)
+                    logger.info("Audio extracted for video %s", video_id)
+                    segments = transcription_service.transcribe_audio(
+                        audio_path=temp_audio_path,
+                        video_title=video_title,
+                        duration=video_duration,
+                        progress_callback=lambda progress: self._record_progress(
+                            video_id,
+                            5 + 70 * progress,
+                        ),
+                    )
+                except Exception as transcription_error:
+                    self._set_resource_status(
+                        video_id,
+                        "transcript",
+                        "failed",
+                        str(transcription_error),
+                    )
+                    logger.exception(
+                        "Transcript generation failed for video %s",
+                        video_id,
+                    )
 
             # 5. Persist transcript segments on main DB session
             if not has_real_transcripts and segments:
@@ -444,72 +1026,126 @@ class VideoProcessorService:
 
             # 6. Index transcripts into RAG vector chunks in SQLite (Requirements 2-5)
             db.commit()
-            self._upsert_job(db, video_id, current_stage="Creating embeddings")
-            try:
-                rag_service.index_video_transcripts(video_id, db)
-            except Exception as rag_err:
-                logger.warning(f"Failed to auto-index RAG chunks for video {video_id}: {rag_err}")
-
-            # 6b. Index visual frames with descriptions and embeddings (Multimodal RAG)
-            self._upsert_job(db, video_id, current_stage="Building RAG index")
-            try:
-                rag_service.index_video_frames(video_id, db)
-            except Exception as frame_err:
-                logger.warning(f"Failed to auto-index visual frames for video {video_id}: {frame_err}")
-
-            # 7. Generate initial study notes if empty
-            if db.query(StudyNote).filter(StudyNote.video_id == video_id).count() == 0:
-                note1 = StudyNote(
-                    video_id=video_id,
-                    title=f"1. {video.title} Overview",
-                    description="Core principles and introductory lecture concepts...",
-                    timestamp="00:00"
-                )
-                note2 = StudyNote(
-                    video_id=video_id,
-                    title="2. Key Structural Components",
-                    description="Detailed breakdown of layers and interactions...",
-                    timestamp="00:30"
-                )
-                db.add_all([note1, note2])
-
-            # 7. Generate initial quiz if empty
-            if db.query(Quiz).filter(Quiz.video_id == video_id).count() == 0:
-                quiz = Quiz(
-                    video_id=video_id,
-                    question=f"What is the primary topic discussed in {video.title}?",
-                    options=json.dumps([
-                        {"id": "A", "text": "Operating system architecture"},
-                        {"id": "B", "text": f"Foundations of {video.title}"},
-                        {"id": "C", "text": "Relational database indexing"}
-                    ]),
-                    correct_answer="B",
-                    explanation=f"The lecture specifically introduces and analyzes {video.title}."
-                )
-                db.add(quiz)
-
-            # 8. Mark processing Completed (Requirement 8)
-            video.status = "Completed"
-            db.commit()
-            total_elapsed = _time.perf_counter() - t_total_start
             self._upsert_job(
                 db,
                 video_id,
-                status="completed",
-                ended_at=datetime.utcnow(),
-                elapsed_seconds=int(total_elapsed),
-                current_stage="Processing completed",
-                error_message=None,
+                current_stage="Creating embeddings",
+                progress_percent=88,
             )
-            logger.info(f"Successfully processed video {video_id}: {len(frames_meta)} frames extracted. Total processing: {total_elapsed:.2f}s")
+            try:
+                transcript_chunks = rag_service.index_video_transcripts(video_id, db)
+                if transcript_chunks:
+                    self._set_resource_status(video_id, "transcript", "ready")
+                else:
+                    raise ValueError(
+                        "No transcript data is available to index for AI questions."
+                    )
+            except Exception as rag_err:
+                db.rollback()
+                self._set_resource_status(
+                    video_id,
+                    "transcript",
+                    "failed",
+                    str(rag_err),
+                )
+                logger.exception("Failed to index transcript for video %s", video_id)
+
+            # Notes and quiz are optional study aids, not required for video completion.
+            try:
+                if db.query(StudyNote).filter(StudyNote.video_id == video_id).count() == 0:
+                    db.add_all([
+                        StudyNote(
+                            video_id=video_id,
+                            title=f"1. {video.title} Overview",
+                            description="Core principles and introductory lecture concepts...",
+                            timestamp="00:00",
+                        ),
+                        StudyNote(
+                            video_id=video_id,
+                            title="2. Key Structural Components",
+                            description="Detailed breakdown of layers and interactions...",
+                            timestamp="00:30",
+                        ),
+                    ])
+
+                if db.query(Quiz).filter(Quiz.video_id == video_id).count() == 0:
+                    db.add(Quiz(
+                        video_id=video_id,
+                        question=f"What is the primary topic discussed in {video.title}?",
+                        options=json.dumps([
+                            {"id": "A", "text": "Operating system architecture"},
+                            {"id": "B", "text": f"Foundations of {video.title}"},
+                            {"id": "C", "text": "Relational database indexing"},
+                        ]),
+                        correct_answer="B",
+                        explanation=f"The lecture specifically introduces and analyzes {video.title}.",
+                    ))
+                db.commit()
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Could not generate initial notes or quiz for video %s",
+                    video_id,
+                )
+
+            if local_frames_future is not None:
+                local_frames_future.result()
+
+            total_elapsed = _time.perf_counter() - t_total_start
+            completed, transcript_count, frames_count = self._finalize_processing_job(
+                db,
+                video_id,
+                int(total_elapsed),
+            )
+            if completed:
+                logger.info(
+                    "Successfully processed video %s: %s transcript segments and %s frames. Total processing: %.2fs",
+                    video_id,
+                    transcript_count,
+                    frames_count,
+                    total_elapsed,
+                )
 
         except Exception as e:
             db.rollback()
+            if youtube_frames_future is not None:
+                try:
+                    youtube_frames_future.result()
+                except Exception:
+                    logger.exception(
+                        "Background YouTube frame task failed for video %s",
+                        video_id,
+                    )
+            if local_frames_future is not None:
+                try:
+                    local_frames_future.result()
+                except Exception:
+                    logger.exception(
+                        "Background local frame task failed for video %s",
+                        video_id,
+                    )
             video = db.query(Video).filter(Video.id == video_id).first()
-            if video:
-                video.status = "Failed"
-                video.error_message = str(e)
-                db.commit()
+            if not video:
+                logger.info(
+                    "Stopping processing error handling because video %s was removed.",
+                    video_id,
+                )
+                return
+            video.status = "Failed"
+            video.error_message = str(e)
+            if not video_ready:
+                video.transcript_status = "failed"
+                video.transcript_error = str(e)
+                video.frames_status = "failed"
+                video.frames_error = str(e)
+            else:
+                if video.transcript_status in ("pending", "processing"):
+                    video.transcript_status = "failed"
+                    video.transcript_error = str(e)
+                if video.frames_status in ("pending", "processing"):
+                    video.frames_status = "failed"
+                    video.frames_error = str(e)
+            db.flush()  # Use flush to keep session alive for subsequent operations
             total_elapsed = int(_time.perf_counter() - t_total_start)
             try:
                 self._upsert_job(
@@ -518,11 +1154,18 @@ class VideoProcessorService:
                     status="failed",
                     ended_at=datetime.utcnow(),
                     elapsed_seconds=total_elapsed,
-                    current_stage="Processing failed",
+                    current_stage=(
+                        "Required transcript/frame processing failed"
+                        if video_ready
+                        else "Video validation failed"
+                    ),
                     error_message=str(e),
                 )
             except Exception:
-                pass
+                logger.exception(
+                    "Could not finalize processing job for video %s",
+                    video_id,
+                )
             logger.error(f"Failed processing video {video_id}: {e}", exc_info=True)
 
         finally:

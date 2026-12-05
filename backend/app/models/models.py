@@ -30,8 +30,13 @@ class Video(Base):
     file_size = Column(Integer, nullable=False)  # in bytes
     mime_type = Column(String(100), nullable=False)
     duration = Column(Float, nullable=True)  # in seconds
-    status = Column(String(50), default="Uploaded")  # Uploaded, Processing, Completed, Failed
+    status = Column(String(50), default="Uploaded")  # Video readiness: Uploaded, Processing, Completed, Failed
     error_message = Column(Text, nullable=True)
+    transcript_status = Column(String(20), default="pending", nullable=False)
+    transcript_error = Column(Text, nullable=True)
+    frames_status = Column(String(20), default="pending", nullable=False)
+    frames_error = Column(Text, nullable=True)
+    frame_interval = Column(Integer, default=10, nullable=False)
     source_url = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -172,6 +177,7 @@ class ProcessingJob(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     status = Column(String(30), default="queued", nullable=False)  # queued, processing, completed, failed, cancelled
     current_stage = Column(String(120), default="Queued for processing", nullable=True)
+    progress_percent = Column(Integer, default=0, nullable=False)
     started_at = Column(DateTime, nullable=True)
     ended_at = Column(DateTime, nullable=True)
     elapsed_seconds = Column(Integer, default=0)

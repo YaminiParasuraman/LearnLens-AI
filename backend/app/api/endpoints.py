@@ -1,16 +1,31 @@
+import logging
 import os
 import json
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status, BackgroundTasks
-from fastapi.responses import FileResponse, Response
+from typing import Any, Dict, List, NoReturn, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_user
 from app.core.config import settings
-from app.models.models import Video, Transcript, Conversation, Message, StudyNote, Quiz, VideoFrame, TranscriptChunk, User
+from app.models.models import (
+    Video,
+    Transcript,
+    Conversation,
+    Message,
+    StudyNote,
+    Quiz,
+    VideoFrame,
+    TranscriptChunk,
+    ProcessingJob,
+    User,
+)
 from app.schemas.schemas import (
     VideoResponse,
     VideoDetailResponse,
@@ -25,16 +40,236 @@ from app.schemas.schemas import (
     HealthResponse,
     TranscriptChunkResponse,
     ChatRequest,
-    ChatResponse
+    ChatResponse,
+    ChatSourceResponse,
+    VisualEvidenceResponse,
 )
 from app.utils.ffmpeg import get_video_duration, format_seconds
 from app.services.video_processor import video_processor
 from app.services.rag_service import rag_service
-from app.services.ai_service import cloud_ai_service
+from app.services.ai_service import (
+    GeminiAPIError,
+    GroqAPIError,
+    cloud_ai_service,
+    question_requests_visual_evidence,
+)
 from app.services.ocr_service import ocr_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
+CHAT_CONTEXT_MESSAGE_LIMIT = 4
+
+
+def _safe_question_for_log(question: str, limit: int = 200) -> str:
+    value = " ".join((question or "").split())
+    value = re.sub(
+        r"(?i)\b(?:gsk_[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{16,})\b",
+        "[REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\b(api[_ -]?key|access[_ -]?token|password|secret)\b\s*[:=]\s*\S+",
+        r"\1=[REDACTED]",
+        value,
+    )
+    return value[:limit]
+
+
+def _load_recent_conversation_context(db: Session, conversation_id: int) -> List[Dict[str, str]]:
+    messages = (
+        db.query(Message)
+        .filter(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(CHAT_CONTEXT_MESSAGE_LIMIT)
+        .all()
+    )
+    messages.reverse()
+    return [{"sender": message.sender, "text": message.text} for message in messages]
+
+
+def _is_quiz_generation_request(question: str) -> bool:
+    starts_with_action = re.match(
+        r"^\s*(?:(?:please|can you|could you)\s+)?(?:generate|create|make|build)\b",
+        question,
+        flags=re.IGNORECASE,
+    )
+    requests_questions = re.search(
+        r"\b(?:questions?|quiz|mcqs?|multiple[\s-]?choice)\b",
+        question,
+        flags=re.IGNORECASE,
+    )
+    return bool(starts_with_action and requests_questions)
+
+
+def _format_quiz_questions_for_chat(quiz_items: List[Quiz]) -> Optional[str]:
+    formatted_questions = []
+    for quiz in quiz_items:
+        question = str(getattr(quiz, "question", "") or "").strip()
+        if not question:
+            continue
+
+        options = getattr(quiz, "options", [])
+        if isinstance(options, str):
+            try:
+                options = json.loads(options)
+            except json.JSONDecodeError:
+                options = []
+        if isinstance(options, dict):
+            options = list(options.items())
+        if not isinstance(options, list):
+            options = []
+
+        lines = [f"{len(formatted_questions) + 1}. {question}"]
+        for index, option in enumerate(options):
+            if isinstance(option, dict):
+                option_id = str(option.get("id") or chr(65 + index)).strip()
+                option_text = str(option.get("text") or "").strip()
+            elif isinstance(option, (list, tuple)) and len(option) == 2:
+                option_id = str(option[0]).strip()
+                option_text = str(option[1]).strip()
+            else:
+                option_id = chr(65 + index)
+                option_text = str(option).strip()
+            if option_text:
+                lines.append(f"   {option_id}. {option_text}")
+        formatted_questions.append("\n".join(lines))
+
+    if not formatted_questions:
+        return None
+    return (
+        f"I generated {len(formatted_questions)} practice questions from this video. "
+        "Correct answers are hidden so you can test yourself. You can also take this quiz "
+        "in the Quiz Generator.\n\n"
+        + "\n\n".join(formatted_questions)
+    )
+
+
+def _persist_chat_exchange(
+    db: Session,
+    conversation: Optional[Conversation],
+    current_user: User,
+    video_id: int,
+    video_title: str,
+    question: str,
+    ai_result: Dict[str, Any],
+    include_timestamps: bool,
+    include_transcript_evidence: bool,
+):
+    if not conversation:
+        conversation = Conversation(
+            user_id=current_user.id,
+            video_id=video_id,
+            title=f"Chat on {video_title}",
+        )
+        db.add(conversation)
+        db.commit()
+        db.refresh(conversation)
+
+    user_message = Message(
+        conversation_id=conversation.id,
+        sender="user",
+        text=question,
+    )
+    db.add(user_message)
+    db.commit()
+    db.refresh(user_message)
+
+    found = ai_result.get("found_in_lecture", True)
+    assistant_message = Message(
+        conversation_id=conversation.id,
+        sender="assistant",
+        text=ai_result.get("answer", ""),
+        evidence_timestamp=ai_result.get("primary_timestamp")
+        if include_timestamps and found
+        else None,
+        evidence_text=ai_result.get("primary_evidence")
+        if include_transcript_evidence and found
+        else None,
+    )
+    db.add(assistant_message)
+    db.commit()
+    db.refresh(assistant_message)
+    return conversation, assistant_message
+
+
+def _raise_groq_http_error(error: GroqAPIError) -> NoReturn:
+    http_status = error.status_code if error.status_code in (429, 503) else 502
+    raise HTTPException(status_code=http_status, detail=str(error)) from error
+
+
+def _log_chat_failure(
+    stage: str,
+    error: Exception,
+    video_id: Optional[int] = None,
+) -> None:
+    operation = getattr(error, "operation", None)
+    model = getattr(error, "model", None)
+    status_code = getattr(error, "status_code", None)
+    request_id = getattr(error, "request_id", None)
+    provider_error = getattr(error, "provider_message", None)
+    if isinstance(error, GeminiAPIError):
+        provider_error = str(error)
+
+    stage_by_operation = {
+        "Question interpretation": "question interpretation",
+        "RAG evidence verification": "RAG evidence verification",
+        "RAG answer": "RAG answer generation",
+        "RAG answer grounding verification": "RAG answer grounding verification",
+    }
+    failure_stage = stage_by_operation.get(operation, stage)
+    safe_detail = provider_error or "details omitted to protect request data"
+    safe_traceback_error = RuntimeError(
+        f"{type(error).__name__}: {safe_detail}"
+    )
+    logger.error(
+        "Chat pipeline failed video_id=%s stage=%s operation=%s selected_model=%s "
+        "exception_class=%s provider_status_code=%s request_id=%s provider_error=%s",
+        video_id,
+        failure_stage,
+        operation,
+        model,
+        type(error).__name__,
+        status_code,
+        request_id,
+        safe_detail,
+        exc_info=(
+            type(safe_traceback_error),
+            safe_traceback_error,
+            error.__traceback__,
+        ),
+    )
+
+
+# ─── Frame Image Endpoint ────────────────────────────────────────
+@router.get("/videos/{video_id}/frames/{frame_id}/image", tags=["Frames"])  # type: ignore[arg-type]
+async def get_frame_image(
+    video_id: int,
+    frame_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve the image file for a specific video frame.
+    The endpoint checks that the video belongs to the authenticated user and that the frame exists.
+    It returns a FileResponse with the image/jpeg mime type.
+    """
+    # Verify ownership of the video
+    video = get_user_video_or_404(video_id, current_user, db)
+    # Retrieve the frame belonging to this video
+    frame = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.id == frame_id, VideoFrame.video_id == video.id)
+        .first()
+    )
+    if not frame:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frame not found")
+    # The stored file_path points to the image on disk
+    from pathlib import Path
+
+    image_path = Path(frame.file_path)
+    if not image_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file not found")
+    return FileResponse(str(image_path), media_type="image/jpeg")
 
 def get_user_video_or_404(video_id: int, user: User, db: Session) -> Video:
     """Helper to verify that a video exists and belongs to the authenticated user."""
@@ -42,15 +277,14 @@ def get_user_video_or_404(video_id: int, user: User, db: Session) -> Video:
     if not video:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Video with id {video_id} not found."
+            detail=f"Video with id {video_id} not found.",
         )
     if video.owner_user_id is not None and video.owner_user_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to access this video."
+            detail="You do not have permission to access this video.",
         )
     return video
-
 
 @router.get("/health", response_model=HealthResponse, tags=["Health"])
 async def get_health():
@@ -60,78 +294,502 @@ async def get_health():
         app=settings.APP_NAME,
         database="sqlite",
         max_upload_size_mb=settings.MAX_UPLOAD_SIZE_MB,
-        storage_path=str(settings.upload_path)
+        storage_path=str(settings.upload_path),
     )
 
+@router.get("/search", tags=["Search"])
+async def search_content(
+    q: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Search the authenticated user's videos, transcripts, OCR, and study notes."""
+    query = q.strip()
+    if not query:
+        return {"results": []}
+
+    pattern = f"%{query}%"
+    results = []
+
+    def add_result(result_type, video, preview, timestamp=None):
+        results.append({
+            "type": result_type,
+            "video_id": video.id,
+            "video_title": video.title,
+            "preview": " ".join((preview or "").split())[:240],
+            "timestamp_formatted": timestamp,
+        })
+
+    videos = (
+        db.query(Video)
+        .filter(Video.owner_user_id == current_user.id, Video.title.ilike(pattern))
+        .order_by(Video.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for video in videos:
+        add_result("video", video, video.title)
+
+    transcripts = (
+        db.query(Transcript, Video)
+        .join(Video, Transcript.video_id == Video.id)
+        .filter(Video.owner_user_id == current_user.id, Transcript.text.ilike(pattern))
+        .order_by(Video.created_at.desc(), Transcript.start_time.asc())
+        .limit(5)
+        .all()
+    )
+    for transcript, video in transcripts:
+        add_result("transcript", video, transcript.text, format_seconds(transcript.start_time))
+
+    frames = (
+        db.query(VideoFrame, Video)
+        .join(Video, VideoFrame.video_id == Video.id)
+        .filter(
+            Video.owner_user_id == current_user.id,
+            or_(
+                VideoFrame.ocr_text.ilike(pattern),
+                VideoFrame.visual_description.ilike(pattern),
+            ),
+        )
+        .order_by(Video.created_at.desc(), VideoFrame.timestamp.asc())
+        .limit(5)
+        .all()
+    )
+    for frame, video in frames:
+        preview = frame.ocr_text or frame.visual_description or ""
+        add_result("ocr", video, preview, frame.timestamp_formatted)
+
+    notes = (
+        db.query(StudyNote, Video)
+        .join(Video, StudyNote.video_id == Video.id)
+        .filter(
+            Video.owner_user_id == current_user.id,
+            or_(
+                StudyNote.title.ilike(pattern),
+                StudyNote.description.ilike(pattern),
+                StudyNote.code_snippet.ilike(pattern),
+                StudyNote.code_explanation.ilike(pattern),
+            ),
+        )
+        .order_by(Video.created_at.desc(), StudyNote.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    for note, video in notes:
+        add_result("note", video, f"{note.title}: {note.description}", note.timestamp)
+
+    return {"results": results}
 
 @router.get("/videos", response_model=List[VideoResponse], tags=["Videos"])
 async def list_videos(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     """Retrieve all videos owned by the authenticated user, ordered by most recent."""
-    videos = db.query(Video).filter(
-        Video.owner_user_id == current_user.id
-    ).order_by(Video.created_at.desc()).all()
+    videos = (
+        db.query(Video)
+        .filter(Video.owner_user_id == current_user.id)
+        .order_by(Video.created_at.desc())
+        .all()
+    )
     return videos
-
 
 @router.get("/videos/{video_id}", response_model=VideoDetailResponse, tags=["Videos"])
 async def get_video_detail(
     video_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     """Retrieve a single video with all transcripts, notes, quizzes, and extracted frames after verifying ownership."""
     video = get_user_video_or_404(video_id, current_user, db)
     return video
 
 
+# ─── Upload Video ────────────────────────────────────────
+@router.post("/videos/upload", response_model=VideoResponse, status_code=status.HTTP_201_CREATED, tags=["Videos"])
+async def upload_video(
+    file: UploadFile = File(...),
+    frame_interval: int = Form(default=10, ge=1, le=120),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload a video file, persist it to disk, and kick off background processing."""
+    # Validate extension
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in settings.ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(settings.ALLOWED_EXTENSIONS)}"
+        )
+
+    # Save file to disk
+    upload_dir = settings.upload_path / str(current_user.id)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r'[^\w\-.]', '_', file.filename or "video.mp4")
+    dest = upload_dir / safe_name
+
+    # Avoid overwriting by appending timestamp
+    if dest.exists():
+        stem = dest.stem
+        dest = upload_dir / f"{stem}_{int(datetime.utcnow().timestamp())}{ext}"
+
+    file_size = 0
+    with open(dest, "wb") as buf:
+        while True:
+            chunk = await file.read(1024 * 1024)  # 1 MB chunks
+            if not chunk:
+                break
+            file_size += len(chunk)
+            if file_size > settings.max_upload_bytes:
+                buf.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"File exceeds maximum upload size of {settings.MAX_UPLOAD_SIZE_MB} MB."
+                )
+            buf.write(chunk)
+
+    title = Path(file.filename or "Untitled").stem.replace("_", " ").replace("-", " ").title()
+
+    video = Video(
+        owner_user_id=current_user.id,
+        title=title,
+        filename=safe_name,
+        file_path=str(dest),
+        file_size=file_size,
+        mime_type=file.content_type or "video/mp4",
+        duration=None,
+        status="Uploaded",
+        transcript_status="pending",
+        frames_status="pending",
+        frame_interval=frame_interval,
+    )
+    db.add(video)
+    db.commit()
+    db.refresh(video)
+
+    # Start background processing
+    video_processor.process_video_task(video.id, frame_interval=frame_interval)
+
+    return video
+
+
+# ─── Add YouTube Video ────────────────────────────────────
+@router.post("/videos/youtube", response_model=VideoResponse, status_code=status.HTTP_201_CREATED, tags=["Videos"])
+async def add_youtube_video(
+    request: YouTubeVideoRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Register a YouTube video by URL and start background processing."""
+    from app.services.youtube_service import extract_youtube_video_id
+
+    yt_id = extract_youtube_video_id(request.url)
+    if not yt_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid YouTube URL. Please provide a valid youtube.com or youtu.be link."
+        )
+
+    title = request.title or f"YouTube Lecture ({yt_id})"
+
+    video = Video(
+        owner_user_id=current_user.id,
+        title=title,
+        filename=f"youtube_{yt_id}",
+        file_path=request.url,
+        file_size=0,
+        mime_type="video/youtube",
+        source_url=request.url,
+        status="Uploaded",
+        transcript_status="pending",
+        frames_status="pending",
+        frame_interval=request.frame_interval or 10,
+    )
+    db.add(video)
+    db.commit()
+    db.refresh(video)
+
+    # Start background processing
+    video_processor.process_video_task(video.id, frame_interval=request.frame_interval or 10)
+
+    return video
+
+
+# ─── Delete Video ────────────────────────────────────────
 @router.delete("/videos/{video_id}", tags=["Videos"])
 async def delete_video(
     video_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Delete a video and all associated data after verifying ownership."""
+    """Delete a video and all its associated data (transcripts, notes, quizzes, frames, conversations, chunks, jobs)."""
     video = get_user_video_or_404(video_id, current_user, db)
-    
-    # Clean up physical files if they exist
-    try:
-        if video.file_path and Path(video.file_path).exists() and not video.source_url:
-            Path(video.file_path).unlink(missing_ok=True)
-        # Clean up frames folder
-        user_frames_dir = settings.frames_path / str(current_user.id) / str(video_id)
-        if user_frames_dir.exists():
-            import shutil
-            shutil.rmtree(user_frames_dir, ignore_errors=True)
-        legacy_frames_dir = settings.frames_path / str(video_id)
-        if legacy_frames_dir.exists():
-            import shutil
-            shutil.rmtree(legacy_frames_dir, ignore_errors=True)
-    except Exception as e:
-        logger.warning(f"Error deleting physical files for video {video_id}: {e}")
 
+    # Delete conversation messages first (child of conversations)
+    conv_ids = [c.id for c in db.query(Conversation.id).filter(Conversation.video_id == video_id).all()]
+    if conv_ids:
+        db.query(Message).filter(Message.conversation_id.in_(conv_ids)).delete(synchronize_session=False)
+
+    # Delete all related records
+    db.query(Conversation).filter(Conversation.video_id == video_id).delete(synchronize_session=False)
+    db.query(StudyNote).filter(StudyNote.video_id == video_id).delete(synchronize_session=False)
+    db.query(Quiz).filter(Quiz.video_id == video_id).delete(synchronize_session=False)
+    db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).delete(synchronize_session=False)
+    db.query(Transcript).filter(Transcript.video_id == video_id).delete(synchronize_session=False)
+    db.query(VideoFrame).filter(VideoFrame.video_id == video_id).delete(synchronize_session=False)
+    db.query(ProcessingJob).filter(ProcessingJob.video_id == video_id).delete(synchronize_session=False)
+
+    # Delete frame image files from disk
+    user_folder = str(video.owner_user_id) if video.owner_user_id else "global"
+    frames_dir = settings.frames_path / user_folder / str(video_id)
+    if frames_dir.exists():
+        shutil.rmtree(frames_dir, ignore_errors=True)
+
+    # Delete the video file from disk (skip for YouTube-only entries)
+    video_file = Path(video.file_path)
+    if video_file.is_file():
+        try:
+            video_file.unlink()
+        except Exception:
+            pass
+
+    # Delete the video record itself
     db.delete(video)
     db.commit()
-    return {"message": f"Video {video_id} ('{video.title}') deleted successfully."}
+
+    return {"message": f"Video '{video.title}' and all associated data deleted successfully.", "video_id": video_id}
+
+
+# ─── Retry Video Processing ────────────────────────────────
+@router.post("/videos/{video_id}/retry", tags=["Videos"])
+async def retry_video_processing(
+    video_id: int,
+    frame_interval: int = Form(default=10, ge=1, le=120),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Re-trigger processing for a failed or stuck video."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    if video.status == "Completed":
+        transcript_count = (
+            db.query(Transcript)
+            .filter(Transcript.video_id == video_id)
+            .count()
+        )
+        frame_count = (
+            db.query(VideoFrame)
+            .filter(VideoFrame.video_id == video_id)
+            .count()
+        )
+        transcript_missing = (
+            transcript_count == 0
+            or video.transcript_status != "ready"
+        )
+        frames_missing = (
+            frame_count == 0
+            or video.frames_status != "ready"
+            or int(video.frame_interval or 10) != frame_interval
+        )
+
+        if transcript_missing:
+            video.status = "Uploaded"
+            video.error_message = None
+            video.transcript_status = "pending"
+            video.transcript_error = None
+            if frames_missing:
+                video.frames_status = "pending"
+                video.frames_error = None
+                video.frame_interval = frame_interval
+            db.commit()
+            retry_interval = (
+                frame_interval if frames_missing else int(video.frame_interval or 10)
+            )
+            video_processor.process_video_task(
+                video_id,
+                frame_interval=retry_interval,
+            )
+            return {
+                "message": f"Missing transcript data for '{video.title}' is being recovered.",
+                "video_id": video_id,
+                "status": "Uploaded",
+                "transcript_status": "processing",
+                "frames_status": "processing" if frames_missing else "ready",
+                "frame_interval": retry_interval,
+            }
+
+        try:
+            started = video_processor.reextract_video_frames(video_id, frame_interval)
+        except ValueError as error:
+            return {
+                "message": str(error),
+                "video_id": video_id,
+                "status": video.status,
+                "frames_status": video.frames_status,
+                "frame_interval": video.frame_interval,
+                "already_processing": True,
+            }
+        if not started:
+            return {
+                "message": "Frame extraction is already running for this video.",
+                "video_id": video_id,
+                "status": video.status,
+                "frames_status": video.frames_status,
+                "frame_interval": video.frame_interval,
+                "already_processing": True,
+            }
+        return {
+            "message": f"Frames for '{video.title}' are being re-extracted.",
+            "video_id": video_id,
+            "status": "Completed",
+            "frames_status": "processing",
+            "frame_interval": max(1, min(120, frame_interval)),
+        }
+
+    # Retry only failed work; keep successful transcript/frame resources intact.
+    if video.status == "Failed":
+        video.status = "Uploaded"
+        video.error_message = None
+    if video.transcript_status == "failed":
+        video.transcript_status = "pending"
+        video.transcript_error = None
+    if video.frames_status == "failed":
+        video.frames_status = "pending"
+        video.frames_error = None
+        video.frame_interval = frame_interval
+    db.commit()
+
+    # Re-queue the processing task
+    retry_interval = (
+        frame_interval
+        if video.frames_status != "ready"
+        else video.frame_interval
+    )
+    video_processor.process_video_task(video.id, frame_interval=retry_interval)
+
+    return {"message": f"Video '{video.title}' has been re-queued for processing.", "video_id": video_id, "status": "Uploaded"}
+
+
+# ─── Video Frames ────────────────────────────────────────
+@router.get("/videos/{video_id}/frames", response_model=List[VideoFrameResponse], tags=["Frames"])
+async def get_video_frames(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve all extracted frames for a video belonging to the user."""
+    video = get_user_video_or_404(video_id, current_user, db)
+    frames = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.video_id == video.id)
+        .order_by(VideoFrame.frame_index.asc())
+        .all()
+    )
+    return frames
+
+
+# ─── Run OCR on Frames ────────────────────────────────────
+@router.post("/videos/{video_id}/frames/ocr", tags=["Frames"])
+async def run_ocr_on_frames(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Run Tesseract OCR on all extracted frames for a video."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    frames = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.video_id == video.id)
+        .order_by(VideoFrame.frame_index.asc())
+        .all()
+    )
+    if not frames:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No frames found for this video. Process the video first."
+        )
+
+    if not ocr_service.is_available:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Tesseract OCR engine is not available on this server."
+        )
+
+    ocr_count = 0
+    for frame in frames:
+        f_path = Path(frame.file_path)
+        extracted = ocr_service.extract_text_from_frame(f_path)
+        frame.ocr_text = extracted
+        frame.embedding = None
+        if extracted:
+            ocr_count += 1
+
+    db.commit()
+    try:
+        rag_service.index_video_frames(video.id, db)
+    except Exception as indexing_error:
+        db.rollback()
+        logger.exception("OCR was saved, but frame indexing failed for video %s", video.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="OCR was saved, but visual evidence indexing failed.",
+        ) from indexing_error
+
+    return {
+        "message": f"OCR completed on {len(frames)} frames. Text detected on {ocr_count} frames.",
+        "video_id": video_id,
+        "total_frames": len(frames),
+        "ocr_detected": ocr_count,
+    }
+
+
+# ─── Video Stream ────────────────────────────────────────
+@router.get("/videos/{video_id}/stream", tags=["Videos"])
+async def stream_video(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Stream a video file for playback. Supports range requests for seeking."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    video_path = Path(video.file_path)
+    if not video_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file not found on disk.")
+
+    return FileResponse(
+        str(video_path),
+        media_type=video.mime_type or "video/mp4",
+        filename=video.filename,
+    )
 
 
 @router.get("/videos/{video_id}/status", tags=["Videos"])
 async def get_video_status(
     video_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     """Retrieve current processing status for an owned video."""
     video = get_user_video_or_404(video_id, current_user, db)
     frames_count = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).count()
-    ocr_frames_count = db.query(VideoFrame).filter(
-        VideoFrame.video_id == video_id,
-        VideoFrame.ocr_text.isnot(None),
-        VideoFrame.ocr_text != ""
-    ).count()
-    from datetime import datetime, timezone
+    transcripts_count = (
+        db.query(Transcript)
+        .filter(Transcript.video_id == video_id)
+        .count()
+    )
+    ocr_frames_count = (
+        db.query(VideoFrame)
+        .filter(
+            VideoFrame.video_id == video_id,
+            VideoFrame.ocr_text.isnot(None),
+            VideoFrame.ocr_text != "",
+        )
+        .count()
+    )
+    from datetime import timezone
     from app.models.models import ProcessingJob
 
     job = (
@@ -140,7 +798,6 @@ async def get_video_status(
         .order_by(ProcessingJob.id.desc())
         .first()
     )
-
     now_utc = datetime.now(timezone.utc)
     if job and job.started_at:
         started_at = job.started_at.replace(tzinfo=timezone.utc)
@@ -148,668 +805,400 @@ async def get_video_status(
         started_at = video.created_at.replace(tzinfo=timezone.utc)
     else:
         started_at = now_utc
-
-    job_status = job.status if job else (
-        "queued" if video.status == "Uploaded"
-        else "processing" if video.status == "Processing"
-        else "completed" if video.status == "Completed"
-        else "failed"
+    job_status = (
+        job.status
+        if job
+        else (
+            "queued"
+            if video.status == "Uploaded"
+            else "processing"
+            if video.status == "Processing"
+            else "completed"
+            if video.status == "Completed"
+            else "failed"
+        )
     )
-
     if job_status in ("completed", "failed", "cancelled") and job and job.elapsed_seconds is not None:
         elapsed = max(0, int(job.elapsed_seconds))
     elif job_status == "processing":
         elapsed = max(0, int((now_utc - started_at).total_seconds()))
     else:
         elapsed = 0
-
-    last_hb = job.last_heartbeat_at.replace(tzinfo=timezone.utc) if (job and job.last_heartbeat_at) else started_at
+    last_hb = (
+        job.last_heartbeat_at.replace(tzinfo=timezone.utc) if (job and job.last_heartbeat_at) else started_at
+    )
     seconds_since_hb = max(0, int((now_utc - last_hb).total_seconds()))
-    is_stuck = (job_status == "processing") and (seconds_since_hb > 180)
-
+    is_stuck = job_status == "processing" and seconds_since_hb > 180
     current_stage = (
-        job.current_stage if (job and job.current_stage)
-        else "Queued for processing" if video.status == "Uploaded"
-        else "Extracting audio" if video.status == "Processing"
-        else "Processing completed" if video.status == "Completed"
+        job.current_stage
+        if (job and job.current_stage)
+        else "Queued for processing"
+        if video.status == "Uploaded"
+        else "Extracting audio"
+        if video.status == "Processing"
+        else "Processing completed"
+        if video.status == "Completed"
         else "Processing failed"
     )
-
+    progress_percent = (
+        100
+        if job_status == "completed"
+        else max(0, min(99, int(job.progress_percent or 0)))
+        if job
+        else 0
+    )
     return {
-        "job_id": job.id if job else None,
-        "video_id": video.id,
-        "title": video.title,
-        "status": video.status,
-        "job_status": job_status,
-        "frames_extracted": frames_count,
-        "ocr_frames_detected": ocr_frames_count,
-        "ocr_status": "Completed" if video.status == "Completed" else ("Processing" if video.status == "Processing" else "Pending"),
-        "duration": video.duration,
-        "error_message": (job.error_message if job and job.error_message else video.error_message),
-        "processing_started_at": started_at.isoformat(),
-        "processing_ended_at": job.ended_at.replace(tzinfo=timezone.utc).isoformat() if (job and job.ended_at) else None,
-        "elapsed_seconds": elapsed,
+        "video_id": video_id,
+        "status": job_status,
+        "video_status": video.status,
+        "transcript_status": getattr(video, "transcript_status", "ready"),
+        "transcript_error": getattr(video, "transcript_error", None),
+        "frames_status": getattr(video, "frames_status", "ready"),
+        "frames_error": getattr(video, "frames_error", None),
+        "frame_interval": getattr(video, "frame_interval", 10),
         "current_stage": current_stage,
-        "is_stuck": is_stuck
+        "progress_percent": progress_percent,
+        "elapsed_seconds": elapsed,
+        "processing_started_at": job.started_at.isoformat() if job and job.started_at else None,
+        "frames_extracted": frames_count,
+        "transcripts_extracted": transcripts_count,
+        "ocr_frames_extracted": ocr_frames_count,
+        "is_stuck": is_stuck,
+        "error_message": (job.error_message if job and job.error_message else video.error_message),
     }
 
-
-@router.post("/videos/{video_id}/retry", tags=["Videos"])
-async def retry_video_processing(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retry processing for a failed or stuck video without creating a duplicate record."""
-    video = get_user_video_or_404(video_id, current_user, db)
-    if video.status == "Completed":
-        return {"video_id": video.id, "status": video.status, "message": "Video is already completed."}
-    video.status = "Uploaded"
-    video.error_message = None
-    db.commit()
-    video_processor.process_video_task(video.id)
-    return {"video_id": video.id, "status": video.status, "message": "Retry scheduled."}
-
-
-@router.post(
-    "/videos/upload",
-    response_model=VideoResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["Videos"]
-)
-async def upload_video(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Upload a video file with strict validation and chunked streaming to user-isolated directory:
-    1. Validates file extension (.mp4, .mov, .webm).
-    2. Streams to disk in 1 MB chunks without loading the entire video into RAM.
-    3. Saves into user-isolated folder (uploads/{user_id}/).
-    4. Associates video with current_user.id (server-side only).
-    5. Enqueues background FFmpeg processing.
-    """
-    if not file.filename:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No filename provided in upload request."
-        )
-
-    # 1. Validate File Extension
-    file_ext = Path(file.filename).suffix.lower()
-    if file_ext not in settings.ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid file type '{file_ext}'. Allowed formats: {', '.join(settings.ALLOWED_EXTENSIONS)}"
-        )
-
-    # 2. Validate MIME Type
-    content_type = file.content_type or ""
-    valid_mime_prefixes = ("video/", "application/octet-stream")
-    if not any(content_type.startswith(prefix) for prefix in valid_mime_prefixes):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid MIME type '{content_type}'. Must be a video file."
-        )
-
-    # Prepare secure user-isolated destination: data/uploads/{user_id}/
-    user_upload_dir = settings.upload_path / str(current_user.id)
-    user_upload_dir.mkdir(parents=True, exist_ok=True)
-
-    safe_filename = Path(file.filename).name
-    destination_path = user_upload_dir / safe_filename
-    
-    # Avoid accidental overwriting by appending timestamp if filename exists
-    if destination_path.exists():
-        stem = destination_path.stem
-        destination_path = user_upload_dir / f"{stem}_{int(datetime.utcnow().timestamp())}{file_ext}"
-
-    total_bytes_written = 0
-    chunk_size = 1024 * 1024  # 1 MB chunk buffer
-
-    try:
-        with open(destination_path, "wb") as out_file:
-            while True:
-                chunk = await file.read(chunk_size)
-                if not chunk:
-                    break
-                total_bytes_written += len(chunk)
-                if total_bytes_written > settings.max_upload_bytes:
-                    out_file.close()
-                    if destination_path.exists():
-                        destination_path.unlink()
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail=f"File exceeds maximum upload size of {settings.MAX_UPLOAD_SIZE_MB} MB."
-                    )
-                out_file.write(chunk)
-    except HTTPException:
-        raise
-    except Exception as e:
-        if destination_path.exists():
-            destination_path.unlink()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error saving video file: {str(e)}"
-        )
-    finally:
-        await file.close()
-
-    duration = get_video_duration(destination_path)
-
-    # Save video with owner_user_id strictly from authenticated session
-    video_record = Video(
-        owner_user_id=current_user.id,
-        title=Path(file.filename).stem.replace("_", " ").title(),
-        filename=destination_path.name,
-        file_path=str(destination_path.resolve()),
-        file_size=total_bytes_written,
-        mime_type=content_type or "video/mp4",
-        duration=duration,
-        status="Uploaded"
-    )
-    db.add(video_record)
-    db.commit()
-    db.refresh(video_record)
-
-    background_tasks.add_task(video_processor.process_video_task, video_record.id)
-    return video_record
-
-
-@router.post(
-    "/videos/youtube",
-    response_model=VideoResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["Videos"]
-)
-async def add_youtube_video(
-    request: YouTubeVideoRequest,
-    background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Accept a YouTube or online video URL:
-    1. Validates YouTube URL structure and extracts 11-char video ID.
-    2. Checks for duplicates for this specific user.
-    3. Fetches real video title and duration.
-    4. Sets initial status to 'Uploaded' / 'Pending' linked to current_user.id.
-    5. Enqueues sequential background task to extract captions/audio transcripts.
-    """
-    from app.services.youtube_service import extract_youtube_video_id, fetch_youtube_metadata
-
-    url = request.url.strip()
-    if not url.startswith("http://") and not url.startswith("https://"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid URL. Must begin with http:// or https://"
-        )
-
-    yt_id = extract_youtube_video_id(url)
-    if not yt_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid YouTube URL. Please provide a standard YouTube video link (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...)."
-        )
-
-    # 1. Check for duplicates for THIS user
-    canonical_url = f"https://www.youtube.com/watch?v={yt_id}"
-    existing_video = db.query(Video).filter(
-        Video.owner_user_id == current_user.id,
-        (
-            (Video.source_url == url) |
-            (Video.source_url == canonical_url) |
-            (Video.file_path == url) |
-            (Video.file_path == canonical_url)
-        )
-    ).first()
-
-    if existing_video:
-        # If it failed previously, allow retry by enqueuing again
-        if existing_video.status == "Failed":
-            existing_video.status = "Uploaded"
-            existing_video.error_message = None
-            db.commit()
-            background_tasks.add_task(
-                video_processor.process_video_task,
-                existing_video.id,
-                request.frame_interval or settings.FRAME_INTERVAL_SECONDS
-            )
-        return existing_video
-
-    # 2. Set initial title immediately (metadata & duration are fetched in background)
-    title = request.title.strip() if request.title else f"YouTube Lecture ({yt_id})"
-    duration = 0.0
-
-    # 3. Save Video Record in SQLite with owner_user_id
-    video_record = Video(
-        owner_user_id=current_user.id,
-        title=title,
-        filename=f"youtube_{yt_id}.mp4",
-        file_path=canonical_url,
-        file_size=0,
-        mime_type="video/youtube",
-        duration=duration,
-        status="Uploaded",
-        source_url=canonical_url
-    )
-    db.add(video_record)
-    db.commit()
-    db.refresh(video_record)
-
-    # 4. Enqueue background transcript and frame extraction with configurable interval
-    background_tasks.add_task(
-        video_processor.process_video_task,
-        video_record.id,
-        request.frame_interval or settings.FRAME_INTERVAL_SECONDS
-    )
-
-    return video_record
-
-
-@router.get("/videos/{video_id}/frames", response_model=List[VideoFrameResponse], tags=["Videos"])
-async def get_video_frames(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retrieve all extracted frames for a video with timestamps after verifying ownership."""
-    get_user_video_or_404(video_id, current_user, db)
-    frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.timestamp.asc()).all()
-    results = []
-    for f in frames:
-        results.append(VideoFrameResponse(
-            id=f.id,
-            video_id=f.video_id,
-            frame_index=f.frame_index,
-            timestamp=f.timestamp,
-            timestamp_formatted=f.timestamp_formatted,
-            filename=f.filename,
-            image_url=f"/api/videos/{video_id}/frames/{f.id}/image",
-            ocr_text=f.ocr_text,
-            visual_description=f.visual_description
-        ))
-    return results
-
-
-@router.post("/videos/{video_id}/frames/index", tags=["Videos"])
-def index_frames_endpoint(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Generate visual descriptions and vector embeddings for video frames after verifying ownership."""
-    video = get_user_video_or_404(video_id, current_user, db)
-    frames = rag_service.index_video_frames(video_id, db)
-    return {
-        "video_id": video_id,
-        "frames_indexed": len(frames),
-        "message": f"Successfully indexed {len(frames)} visual frames for video '{video.title}'."
-    }
-
-
-@router.post("/videos/{video_id}/frames/ocr", tags=["Videos"])
-def run_ocr_on_frames(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Run Tesseract OCR on all extracted frames for a video after verifying ownership.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-
-    if not ocr_service.is_available:
-        raise HTTPException(
-            status_code=503,
-            detail="Tesseract OCR engine is not available. Check tessdata installation."
-        )
-
-    frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
-    if not frames:
-        return {"video_id": video_id, "frames_processed": 0, "ocr_detected_count": 0,
-                "message": "No frames found for this video."}
-
-    previous_ocr_text = None
-    ocr_detected_count = 0
-    frames_processed = 0
-
-    for frame_rec in frames:
-        f_path = Path(frame_rec.file_path)
-        if not f_path.exists():
-            continue
-        extracted_text = ocr_service.extract_text_from_frame(f_path)
-        if extracted_text and extracted_text == previous_ocr_text:
-            frame_rec.ocr_text = None
-        else:
-            frame_rec.ocr_text = extracted_text
-            if extracted_text:
-                previous_ocr_text = extracted_text
-                ocr_detected_count += 1
-        frames_processed += 1
-
-    db.commit()
-    return {
-        "video_id": video_id,
-        "frames_processed": frames_processed,
-        "ocr_detected_count": ocr_detected_count,
-        "message": f"OCR completed on {frames_processed} frames for '{video.title}'. Text detected on {ocr_detected_count} frames."
-    }
-
-
-@router.get("/videos/{video_id}/frames/{frame_id}/image", tags=["Videos"])
-async def get_frame_image(
-    video_id: int,
-    frame_id: int,
-    db: Session = Depends(get_db)
-):
-    """Serve the JPEG image of an extracted frame."""
-    frame = db.query(VideoFrame).filter(VideoFrame.id == frame_id, VideoFrame.video_id == video_id).first()
-    if not frame:
-        raise HTTPException(status_code=404, detail="Frame not found.")
-
-    target_path = Path(frame.file_path) if frame.file_path else None
-    if not target_path or not target_path.exists():
-        candidates = [
-            settings.BASE_DIR / (frame.file_path or ""),
-            settings.frames_path / str(video_id) / frame.filename,
-            settings.frames_path / str(video_id) / f"frame_{frame.frame_index:04d}.jpg"
-        ]
-        found = next((p for p in candidates if p.exists()), None)
-        if found:
-            target_path = found
-        else:
-            raise HTTPException(status_code=404, detail="Frame image file not found.")
-
-    return FileResponse(target_path, media_type="image/jpeg")
-
-
-@router.get("/videos/{video_id}/stream", tags=["Videos"])
-async def stream_video(
-    video_id: int,
-    db: Session = Depends(get_db)
-):
-    """Stream the uploaded video file for in-browser video playback."""
-    video = db.query(Video).filter(Video.id == video_id).first()
-    if not video:
-        raise HTTPException(status_code=404, detail="Video not found.")
-
-    target_path = Path(video.file_path) if video.file_path else None
-    if not target_path or not target_path.exists():
-        candidates = [
-            settings.BASE_DIR / (video.file_path or ""),
-            settings.upload_path / video.filename,
-            settings.upload_path / Path(video.file_path or "").name
-        ]
-        found = next((p for p in candidates if p.exists()), None)
-        if found:
-            target_path = found
-        else:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Video file '{video.filename}' not found on server disk."
-            )
-
-    return FileResponse(target_path, media_type=video.mime_type or "video/mp4")
-
-
-def format_quiz_response(q: Quiz) -> QuizResponse:
-    opts = q.options
-    if isinstance(opts, str):
-        try:
-            opts = json.loads(opts)
-        except Exception:
-            pass
-    return QuizResponse(
-        id=q.id,
-        video_id=q.video_id,
-        question=q.question,
-        options=opts,
-        correct_answer=q.correct_answer,
-        explanation=q.explanation,
-        source_transcript=getattr(q, "source_transcript", None),
-        timestamp=getattr(q, "timestamp", None),
-        question_type=getattr(q, "question_type", None),
-        created_at=q.created_at
-    )
-
-
-@router.get("/notes", response_model=List[StudyNoteResponse], tags=["Study Notes"])
-async def list_study_notes(
-    video_id: Optional[int] = None,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retrieve study notes for the authenticated user's videos."""
-    query = db.query(StudyNote).join(Video, StudyNote.video_id == Video.id).filter(
-        Video.owner_user_id == current_user.id
-    )
-    if video_id is not None:
-        get_user_video_or_404(video_id, current_user, db)
-        query = query.filter(StudyNote.video_id == video_id)
-    return query.order_by(StudyNote.id.asc()).all()
-
-
-@router.get("/videos/{video_id}/notes", response_model=List[StudyNoteResponse], tags=["Study Notes"])
-def get_video_notes(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retrieve structured study notes for an owned video."""
-    get_user_video_or_404(video_id, current_user, db)
-    notes = db.query(StudyNote).filter(StudyNote.video_id == video_id).order_by(StudyNote.id.asc()).all()
-    return notes
-
-
-@router.post("/videos/{video_id}/notes/generate", response_model=List[StudyNoteResponse], tags=["Study Notes"])
-def generate_video_notes(
-    video_id: int,
-    force: bool = False,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Generate structured, exam-ready educational study notes from the selected video's transcript.
-    Returns cached notes immediately if already generated unless force=True.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-
-    if not force:
-        existing_notes = db.query(StudyNote).filter(StudyNote.video_id == video_id).order_by(StudyNote.id.asc()).all()
-        if existing_notes:
-            return [format_note_response(n, db) for n in existing_notes]
-
-    transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).order_by(Transcript.start_time.asc()).all()
-    if not transcripts:
-        raise HTTPException(status_code=400, detail="No transcripts found for this video. Please ensure the video has transcripts.")
-
-    transcripts_data = [
-        {
-            "start_time": t.start_time,
-            "end_time": t.end_time,
-            "text": t.text,
-            "segment_id": t.segment_id
-        }
-        for t in transcripts
-    ]
-
-    # Fetch extracted video frames for diagrams & visual references
-    frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
-    frames_data = [
-        {
-            "id": f.id,
-            "frame_index": f.frame_index,
-            "timestamp": f.timestamp,
-            "timestamp_formatted": f.timestamp_formatted,
-            "filename": f.filename,
-            "visual_description": f.visual_description,
-            "image_url": f"/api/videos/{video_id}/frames/{f.id}/image"
-        }
-        for f in frames
-    ]
-
-    generated = cloud_ai_service.generate_study_notes(transcripts_data, video.title, frames=frames_data)
-
-    # Clear old notes for this video to store the clean 8-section notes
-    db.query(StudyNote).filter(StudyNote.video_id == video_id).delete()
-    db.commit()
-
-    saved_notes = []
-    for item in generated:
-        frame_id = item.get("frame_id")
-        frame_url = f"/api/videos/{video_id}/frames/{frame_id}/image" if frame_id else item.get("frame_image_url")
-        note = StudyNote(
-            video_id=video_id,
-            title=item.get("title", "Lecture Note"),
-            description=item.get("description", ""),
-            timestamp=item.get("timestamp", "00:00"),
-            section_key=item.get("section_key"),
-            code_snippet=item.get("code_snippet"),
-            code_explanation=item.get("code_explanation"),
-            frame_id=frame_id,
-            frame_image_url=frame_url,
-            items_json=json.dumps(item.get("items")) if item.get("items") else None
-        )
-        db.add(note)
-        saved_notes.append(note)
-    db.commit()
-    for note in saved_notes:
-        db.refresh(note)
-
-    return saved_notes
-
-
-@router.get("/videos/{video_id}/notes/download", tags=["Study Notes"])
-def download_video_notes(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Allow students to download structured educational study notes as a formatted markdown document."""
-    video = get_user_video_or_404(video_id, current_user, db)
-
-    notes = db.query(StudyNote).filter(StudyNote.video_id == video_id).order_by(StudyNote.id.asc()).all()
-    if not notes:
-        # Auto-generate if transcripts exist
-        transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).order_by(Transcript.start_time.asc()).all()
-        if transcripts:
-            transcripts_data = [{"start_time": t.start_time, "end_time": t.end_time, "text": t.text} for t in transcripts]
-            frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
-            frames_data = [{"id": f.id, "timestamp_formatted": f.timestamp_formatted, "visual_description": f.visual_description} for f in frames]
-            generated = cloud_ai_service.generate_study_notes(transcripts_data, video.title, frames=frames_data)
-            for item in generated:
-                frame_id = item.get("frame_id")
-                note = StudyNote(
-                    video_id=video_id,
-                    title=item.get("title", "Lecture Note"),
-                    description=item.get("description", ""),
-                    timestamp=item.get("timestamp", "00:00"),
-                    section_key=item.get("section_key"),
-                    code_snippet=item.get("code_snippet"),
-                    code_explanation=item.get("code_explanation"),
-                    frame_id=frame_id,
-                    frame_image_url=f"/api/videos/{video_id}/frames/{frame_id}/image" if frame_id else None
-                )
-                db.add(note)
-            db.commit()
-            notes = db.query(StudyNote).filter(StudyNote.video_id == video_id).order_by(StudyNote.id.asc()).all()
-        else:
-            raise HTTPException(status_code=400, detail="No study notes or transcripts found for this video.")
-
-    dur_str = format_seconds(video.duration or 0)
-    safe_slug = re.sub(r'[^a-zA-Z0-9_\-]', '_', video.title)
-
-    lines = [
-        f"# Study Notes: {video.title}",
-        f"**Source Video Duration:** {dur_str} | **Export Date:** {video.created_at.strftime('%Y-%m-%d') if video.created_at else 'Recent'}",
-        "**Educational Grounding:** Generated strictly from lecture transcript and actual video frame slides.",
-        "",
-        "---",
-        "",
-        "## Table of Contents",
-        "- [A. Introduction](#a-introduction)",
-        "- [B. Important Concepts](#b-important-concepts)",
-        "- [C. Important Definitions](#c-important-definitions)",
-        "- [D. Important Examples](#d-important-examples)",
-        "- [E. Important Programs / Code](#e-important-programs--code)",
-        "- [F. Important Diagrams](#f-important-diagrams)",
-        "- [G. Key Points](#g-key-points)",
-        "- [H. Final Summary](#h-final-summary)",
-        "",
-        "---",
-        ""
-    ]
-
-    for idx, note in enumerate(notes, start=1):
-        lines.append(f"## {note.title}")
-        lines.append(f"⏱️ **Source Timestamp:** `[{note.timestamp}]`\n")
-        lines.append(note.description)
-
-        # Include Code Block if present
-        if note.code_snippet:
-            lines.append("\n```python")
-            lines.append(note.code_snippet.strip())
-            lines.append("```\n")
-            if note.code_explanation:
-                lines.append("### Code Explanation & Output:")
-                lines.append(note.code_explanation)
-
-        # Include Diagram reference if present
-        if note.frame_id or note.frame_image_url:
-            lines.append(f"\n> 🖼️ **Associated Lecture Diagram:** Frame #{note.frame_id or 'Visual'} at timestamp `[{note.timestamp}]`")
-
-        lines.append("\n---\n")
-
-    md_content = "\n".join(lines)
-    return Response(
-        content=md_content,
-        media_type="text/markdown",
-        headers={
-            "Content-Disposition": f'attachment; filename="Study_Notes_{safe_slug}.md"',
-            "Access-Control-Expose-Headers": "Content-Disposition"
-        }
-    )
-
-
+# ─── Conversations ────────────────────────────────────────
 @router.get("/conversations", response_model=List[ConversationResponse], tags=["Conversations"])
 async def list_conversations(
     video_id: Optional[int] = None,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Retrieve conversations belonging strictly to the authenticated user."""
-    from sqlalchemy import or_
-    # Match on user_id, or fallback to Video.owner_user_id for backwards compatibility
-    query = db.query(Conversation).join(Video, Conversation.video_id == Video.id).filter(
-        or_(
-            Conversation.user_id == current_user.id,
-            (Conversation.user_id.is_(None) & (Video.owner_user_id == current_user.id))
-        )
-    )
+    """List conversations for the authenticated user, optionally filtered by video_id."""
+    query = db.query(Conversation).filter(Conversation.user_id == current_user.id)
     if video_id is not None:
-        get_user_video_or_404(video_id, current_user, db)
         query = query.filter(Conversation.video_id == video_id)
-    return query.order_by(Conversation.created_at.desc()).all()
+    return query.all()
 
 
+# ─── Quizzes (All) ────────────────────────────────────────
+@router.get("/quizzes", response_model=List[QuizResponse], tags=["Quizzes"])
+async def list_all_quizzes(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all quizzes for the authenticated user across all their videos."""
+    query = (
+        db.query(Quiz)
+        .join(Video)
+        .filter(Video.owner_user_id == current_user.id)
+    )
+    return query.all()
+
+
+# ─── Notes (All) ────────────────────────────────────────
+@router.get("/notes", response_model=List[StudyNoteResponse], tags=["Notes"])
+async def list_all_notes(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all study notes for the authenticated user across all videos."""
+    query = (
+        db.query(StudyNote)
+        .join(Video)
+        .filter(Video.owner_user_id == current_user.id)
+    )
+    return query.all()
+
+
+
+# ─── Video Notes ────────────────────────────────────────
+@router.get("/videos/{video_id}/notes", response_model=List[StudyNoteResponse], tags=["Notes"])
+async def get_video_notes(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve notes for a specific video belonging to the user."""
+    # Verify ownership
+    video = get_user_video_or_404(video_id, current_user, db)
+    return (
+        db.query(StudyNote)
+        .filter(StudyNote.video_id == video.id)
+        .all()
+    )
+
+
+@router.post("/videos/{video_id}/notes/generate", response_model=List[StudyNoteResponse], tags=["Notes"])
+async def generate_video_notes(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Generate structured study notes from video transcripts and frames."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    # Fetch transcripts
+    transcripts = (
+        db.query(Transcript)
+        .filter(Transcript.video_id == video.id)
+        .order_by(Transcript.start_time.asc())
+        .all()
+    )
+    if not transcripts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot generate study notes: video has no transcripts yet."
+        )
+
+    # Fetch frames
+    frames = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.video_id == video.id)
+        .order_by(VideoFrame.timestamp.asc())
+        .all()
+    )
+    transcript_dicts = [
+        {
+            "start_time": t.start_time,
+            "end_time": t.end_time,
+            "text": t.text
+        }
+        for t in transcripts
+    ]
+    frame_dicts = [
+        {
+            "id": f.id,
+            "timestamp": f.timestamp,
+            "timestamp_formatted": f.timestamp_formatted,
+            "visual_description": f.visual_description,
+            "ocr_text": f.ocr_text,
+            "file_path": f.file_path,
+        }
+        for f in frames
+    ]
+
+    # Generate notes via AI service
+    try:
+        generated_notes = cloud_ai_service.generate_study_notes(
+            transcripts=transcript_dicts,
+            video_title=video.title,
+            frames=frame_dicts
+        )
+    except GroqAPIError as error:
+        _raise_groq_http_error(error)
+
+    if not generated_notes:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Study notes could not be generated from the available lecture content.",
+        )
+
+    # Clear previous notes for this video to refresh
+    db.query(StudyNote).filter(StudyNote.video_id == video.id).delete()
+
+    created_notes = []
+    valid_frame_ids = {frame.id for frame in frames}
+    for item in generated_notes:
+        frame_id = item.get("frame_id")
+        if frame_id not in valid_frame_ids:
+            frame_id = None
+        if item.get("section_key") == "diagrams" and frame_id is None:
+            continue
+        note_obj = StudyNote(
+            video_id=video.id,
+            title=item.get("title", "Study Note"),
+            description=item.get("description", ""),
+            timestamp=item.get("timestamp", ""),
+            section_key=item.get("section_key"),
+            code_snippet=item.get("code_snippet"),
+            code_explanation=item.get("code_explanation"),
+            frame_id=frame_id,
+            frame_image_url=item.get("frame_image_url"),
+            items_json=json.dumps(item.get("items", [])) if item.get("items") else None
+        )
+        db.add(note_obj)
+        created_notes.append(note_obj)
+
+    db.commit()
+    for n in created_notes:
+        db.refresh(n)
+
+    return created_notes
+
+
+# ─── Video Quizzes ────────────────────────────────────────
+@router.get("/videos/{video_id}/quizzes", response_model=List[QuizResponse], tags=["Quizzes"])
+async def get_video_quizzes(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve quizzes for a specific video belonging to the user."""
+    video = get_user_video_or_404(video_id, current_user, db)
+    return (
+        db.query(Quiz)
+        .filter(Quiz.video_id == video.id)
+        .all()
+    )
+
+
+@router.post("/videos/{video_id}/quizzes/generate", response_model=List[QuizResponse], tags=["Quizzes"])
+async def generate_video_quizzes(
+    video_id: int,
+    num_questions: int = 5,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Generate multiple-choice quiz questions for a video."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    transcripts = (
+        db.query(Transcript)
+        .filter(Transcript.video_id == video.id)
+        .order_by(Transcript.start_time.asc())
+        .all()
+    )
+    if not transcripts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot generate quizzes: video has no transcripts yet."
+        )
+
+    frames = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.video_id == video.id)
+        .order_by(VideoFrame.timestamp.asc())
+        .all()
+    )
+    transcript_dicts = [
+        {
+            "start_time": t.start_time,
+            "end_time": t.end_time,
+            "text": t.text
+        }
+        for t in transcripts
+    ]
+    frame_dicts = [
+        {
+            "id": f.id,
+            "timestamp": f.timestamp,
+            "timestamp_formatted": f.timestamp_formatted,
+            "visual_description": f.visual_description,
+            "ocr_text": f.ocr_text,
+        }
+        for f in frames
+    ]
+
+    try:
+        generated_quiz_items = cloud_ai_service.generate_quiz(
+            transcripts=transcript_dicts,
+            video_title=video.title,
+            num_questions=num_questions,
+            frames=frame_dicts
+        )
+    except GroqAPIError as error:
+        _raise_groq_http_error(error)
+
+    # Replace existing quizzes with newly generated questions
+    db.query(Quiz).filter(Quiz.video_id == video.id).delete()
+
+    created_quizzes = []
+    for item in generated_quiz_items:
+        opts = item.get("options", [])
+        opts_str = json.dumps(opts) if isinstance(opts, (list, dict)) else str(opts)
+
+        quiz_obj = Quiz(
+            video_id=video.id,
+            question=item.get("question", ""),
+            options=opts_str,
+            correct_answer=str(item.get("correct_answer", "A")),
+            explanation=item.get("explanation"),
+            source_transcript=item.get("source_transcript"),
+            timestamp=item.get("timestamp"),
+            question_type=item.get("question_type")
+        )
+        db.add(quiz_obj)
+        created_quizzes.append(quiz_obj)
+
+    db.commit()
+    for q in created_quizzes:
+        db.refresh(q)
+
+    return created_quizzes
+
+
+@router.post("/videos/{video_id}/quizzes/submit", response_model=QuizSubmissionResponse, tags=["Quizzes"])
+async def submit_video_quizzes(
+    video_id: int,
+    submission: QuizSubmissionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Evaluate submitted quiz answers against database answers."""
+    video = get_user_video_or_404(video_id, current_user, db)
+
+    # Map answers from list or dict format
+    answer_map: Dict[int, str] = {}
+    if isinstance(submission.answers, list):
+        for item in submission.answers:
+            answer_map[item.quiz_id] = item.selected_option.strip().upper()
+    elif isinstance(submission.answers, dict):
+        for k, v in submission.answers.items():
+            try:
+                answer_map[int(k)] = str(v).strip().upper()
+            except ValueError:
+                pass
+
+    quizzes = db.query(Quiz).filter(Quiz.video_id == video.id).all()
+    if not quizzes:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No quizzes found for this video")
+
+    results = []
+    correct_count = 0
+
+    for q in quizzes:
+        user_choice = answer_map.get(q.id)
+        is_correct = bool(user_choice and user_choice == q.correct_answer.strip().upper())
+        if is_correct:
+            correct_count += 1
+
+        results.append(
+            QuizEvaluationResult(
+                quiz_id=q.id,
+                question=q.question,
+                selected_option=user_choice,
+                correct_answer=q.correct_answer.strip().upper(),
+                is_correct=is_correct,
+                explanation=q.explanation
+            )
+        )
+
+    total = len(quizzes)
+    score_pct = round((correct_count / total * 100.0), 2) if total > 0 else 0.0
+
+    return QuizSubmissionResponse(
+        score=correct_count,
+        total=total,
+        percentage=score_pct,
+        results=results
+    )
+
+# ─── Conversation Detail ────────────────────────────────────────
 @router.get("/conversations/{conversation_id}", response_model=ConversationResponse, tags=["Conversations"])
-async def get_conversation(
+async def get_conversation_detail(
     conversation_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Retrieve a single conversation after verifying ownership."""
-    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    """Retrieve a single conversation belonging to the user."""
+    conv = (
+        db.query(Conversation)
+        .filter(Conversation.id == conversation_id, Conversation.user_id == current_user.id)
+        .first()
+    )
     if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
-    
-    # Check user ownership directly or through video ownership
-    if conv.user_id is not None and conv.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="You do not have permission to access this conversation.")
-    get_user_video_or_404(conv.video_id, current_user, db)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
     return conv
 
 
@@ -817,379 +1206,350 @@ async def get_conversation(
 async def delete_conversation(
     conversation_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Delete a conversation after verifying ownership."""
-    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    """Delete a conversation and its messages belonging to the authenticated user."""
+    conv = (
+        db.query(Conversation)
+        .filter(Conversation.id == conversation_id, Conversation.user_id == current_user.id)
+        .first()
+    )
     if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
-    
-    if conv.user_id is not None and conv.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="You do not have permission to delete this conversation.")
-    get_user_video_or_404(conv.video_id, current_user, db)
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    db.query(Message).filter(Message.conversation_id == conversation_id).delete(synchronize_session=False)
     db.delete(conv)
     db.commit()
-    return {"message": f"Conversation {conversation_id} deleted successfully."}
-
-
-@router.get("/quizzes", response_model=List[QuizResponse], tags=["Quizzes"])
-async def list_quizzes(
-    video_id: Optional[int] = None,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retrieve all generated quizzes for the authenticated user's videos."""
-    query = db.query(Quiz).join(Video, Quiz.video_id == Video.id).filter(
-        Video.owner_user_id == current_user.id
-    )
-    if video_id is not None:
-        get_user_video_or_404(video_id, current_user, db)
-        query = query.filter(Quiz.video_id == video_id)
-    quizzes = query.order_by(Quiz.id.asc()).all()
-    return [format_quiz_response(q) for q in quizzes]
-
-
-@router.get("/videos/{video_id}/quizzes", response_model=List[QuizResponse], tags=["Quizzes"])
-def get_video_quizzes(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Retrieve all multiple-choice questions for an owned video."""
-    get_user_video_or_404(video_id, current_user, db)
-    quizzes = db.query(Quiz).filter(Quiz.video_id == video_id).order_by(Quiz.id.asc()).all()
-    return [format_quiz_response(q) for q in quizzes]
-
-
-@router.post("/videos/{video_id}/quizzes/generate", response_model=List[QuizResponse], tags=["Quizzes"])
-def generate_video_quizzes(
-    video_id: int,
-    num_questions: int = 5,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Generate multiple-choice questions from lecture content for an owned video.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-
-    transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).order_by(Transcript.start_time.asc()).all()
-    if not transcripts:
-        raise HTTPException(status_code=400, detail="No transcripts found for this video. Please ensure the video has transcripts.")
-
-    transcripts_data = [
-        {
-            "start_time": t.start_time,
-            "end_time": t.end_time,
-            "text": t.text,
-            "segment_id": t.segment_id
-        }
-        for t in transcripts
-    ]
-
-    frames = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).order_by(VideoFrame.frame_index.asc()).all()
-    frames_data = [
-        {
-            "id": f.id,
-            "timestamp_formatted": f.timestamp_formatted,
-            "visual_description": f.visual_description
-        }
-        for f in frames
-    ]
-
-    generated = cloud_ai_service.generate_quiz(
-        transcripts_data,
-        video.title,
-        num_questions=num_questions,
-        frames=frames_data
-    )
-
-    # Clear old quiz questions for this video
-    db.query(Quiz).filter(Quiz.video_id == video_id).delete()
-    db.commit()
-
-    saved_quizzes = []
-    for item in generated:
-        q_record = Quiz(
-            video_id=video_id,
-            question=item["question"],
-            options=json.dumps(item["options"]),
-            correct_answer=item["correct_answer"],
-            explanation=item.get("explanation", ""),
-            source_transcript=item.get("source_transcript"),
-            timestamp=item.get("timestamp"),
-            question_type=item.get("question_type", "conceptual")
-        )
-        db.add(q_record)
-        saved_quizzes.append(q_record)
-    db.commit()
-
-    return [format_quiz_response(q) for q in saved_quizzes]
-
-
-@router.post("/videos/{video_id}/quizzes/submit", response_model=QuizSubmissionResponse, tags=["Quizzes"])
-def submit_video_quizzes(
-    video_id: int,
-    submission: QuizSubmissionRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Allow students to submit answers for an owned video.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-
-    quizzes = db.query(Quiz).filter(Quiz.video_id == video_id).order_by(Quiz.id.asc()).all()
-    if not quizzes:
-        raise HTTPException(status_code=400, detail="No quiz questions found for this video.")
-
-    answers_map = {}
-    if isinstance(submission.answers, list):
-        for item in submission.answers:
-            answers_map[int(item.quiz_id)] = item.selected_option.strip().upper()
-    elif isinstance(submission.answers, dict):
-        for k, v in submission.answers.items():
-            try:
-                answers_map[int(k)] = str(v).strip().upper()
-            except ValueError:
-                pass
-
-    score = 0
-    results = []
-
-    for q in quizzes:
-        user_choice = answers_map.get(q.id)
-        is_corr = (user_choice == q.correct_answer.strip().upper()) if user_choice else False
-        if is_corr:
-            score += 1
-
-        results.append(QuizEvaluationResult(
-            quiz_id=q.id,
-            question=q.question,
-            selected_option=user_choice,
-            correct_answer=q.correct_answer.strip().upper(),
-            is_correct=is_corr,
-            explanation=q.explanation
-        ))
-
-    total = len(quizzes)
-    percentage = round((score / total) * 100, 1) if total > 0 else 0.0
-
-    return QuizSubmissionResponse(
-        score=score,
-        total=total,
-        percentage=percentage,
-        results=results
-    )
+    return {"detail": "Conversation deleted", "id": conversation_id}
 
 
 @router.post("/chat", response_model=ChatResponse, tags=["RAG Chat"])
-def chat_with_lecture(
+async def chat(
     request: ChatRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
 ):
-    """
-    RAG Chat with Lecture Video after verifying ownership.
-    """
-    video = get_user_video_or_404(request.video_id, current_user, db)
+    """Handle chat queries respecting user preferences.
 
-    if not request.question or not request.question.strip():
+    Steps:
+    1. Verify video ownership.
+    2. Retrieve relevant transcript chunks.
+    3. Optionally retrieve visual evidence (first matching frame).
+    4. Call cloud AI service to generate answer with preferences.
+    5. Persist conversation/message.
+    6. Build and return ChatResponse respecting toggles.
+    """
+    # 1. Verify video belongs to user
+    video = get_user_video_or_404(request.video_id, current_user, db)
+    transcript_status = getattr(video, "transcript_status", "ready")
+    if transcript_status in ("pending", "processing"):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Question cannot be empty."
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transcript is still being processed. Please try again in a moment.",
+        )
+    if transcript_status == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=getattr(video, "transcript_error", None)
+            or "Transcript processing failed for this video.",
         )
 
-    result = rag_service.answer_question(
-        video_id=request.video_id,
-        question=request.question.strip(),
-        top_k=request.top_k or 3,
-        conversation_id=request.conversation_id,
-        user_id=current_user.id,
-        db=db
+    # Load context only from this user's conversation for the selected video.
+    conv = None
+    conversation_history: List[Dict[str, str]] = []
+    if request.conversation_id:
+        conv = (
+            db.query(Conversation)
+            .filter(Conversation.id == request.conversation_id, Conversation.user_id == current_user.id)
+            .first()
+        )
+        if conv and conv.video_id == video.id:
+            conversation_history = _load_recent_conversation_context(db, conv.id)
+
+    if _is_quiz_generation_request(request.question):
+        stage = "quiz generation"
+        try:
+            quiz_items = await generate_video_quizzes(
+                video_id=request.video_id,
+                current_user=current_user,
+                db=db,
+            )
+        except HTTPException:
+            raise
+        except Exception as error:
+            _log_chat_failure(stage, error)
+            raise
+
+        answer = _format_quiz_questions_for_chat(quiz_items)
+        questions_generated = answer is not None
+        if not questions_generated:
+            answer = (
+                "I couldn't generate valid practice questions from this video. "
+                "Please try again after checking that the lecture transcript is ready."
+            )
+        ai_result = {
+            "found_in_lecture": questions_generated,
+            "answer": answer,
+            "explanation": "Questions generated from the selected lecture.",
+        }
+        include_ts = request.show_timestamps if request.show_timestamps is not None else True
+        include_transcript_evidence = (
+            request.show_transcript_evidence
+            if request.show_transcript_evidence is not None
+            else True
+        )
+        conv, assistant_msg = _persist_chat_exchange(
+            db=db,
+            conversation=conv,
+            current_user=current_user,
+            video_id=request.video_id,
+            video_title=video.title,
+            question=request.question,
+            ai_result=ai_result,
+            include_timestamps=include_ts,
+            include_transcript_evidence=include_transcript_evidence,
+        )
+        return ChatResponse(
+            answer=answer,
+            explanation=ai_result["explanation"],
+            evidence="",
+            timestamp="",
+            video_title=video.title,
+            sources=[],
+            found_in_lecture=ai_result["found_in_lecture"],
+            conversation_id=conv.id,
+            message_id=assistant_msg.id,
+        )
+
+    stage = "question interpretation"
+    try:
+        question_interpretation = cloud_ai_service.interpret_question(
+            question=request.question,
+            conversation_history=conversation_history,
+            video_title=video.title,
+        )
+        retrieval_question = question_interpretation.standalone_question
+        logger.info(
+            "Chat stage=question_interpretation video_id=%s interpreted_question=%s "
+            "query_variants=%s question_parts=%s fallback_used=%s fallback_reason=%s "
+            "standalone_matches_original=%s",
+            request.video_id,
+            _safe_question_for_log(retrieval_question),
+            len(question_interpretation.search_queries),
+            len(question_interpretation.question_parts),
+            question_interpretation.fallback_used,
+            question_interpretation.fallback_reason or "none",
+            retrieval_question.strip().casefold() == request.question.strip().casefold(),
+        )
+
+        # 2. Retrieve relevant chunks across the interpreted search facets.
+        stage = "transcript retrieval"
+        top_k = min(5, max(3, request.top_k or 3))
+        chunks = rag_service.retrieve_question_chunks(
+            video_id=request.video_id,
+            question=request.question,
+            retrieval_question=retrieval_question,
+            top_k=top_k,
+            db=db,
+            search_queries=question_interpretation.search_queries,
+            preserve_chronology=question_interpretation.chronological,
+        )
+        logger.info(
+            "Chat stage=transcript_retrieval video_id=%s query_variants=%s "
+            "retrieved_chunks=%s",
+            request.video_id,
+            len(question_interpretation.search_queries),
+            len(chunks),
+        )
+
+        # 3. Retrieve visual evidence only for questions that refer to visual content.
+        stage = "visual evidence retrieval"
+        visual_evidence = None
+        if request.show_visual_evidence and question_requests_visual_evidence(
+            request.question,
+            retrieval_question,
+            *question_interpretation.question_parts,
+        ):
+            visual_matches = rag_service.retrieve_relevant_frames(
+                video_id=request.video_id,
+                query=retrieval_question,
+                top_k=1,
+                db=db,
+                threshold=0.50,
+            )
+            visual_evidence = visual_matches[0] if visual_matches else None
+
+        mismatched_transcript_video_evidence = sum(
+            chunk.get("video_id") != request.video_id
+            for chunk in chunks
+        )
+        visual_video_matches = (
+            not visual_evidence
+            or visual_evidence.get("video_id") == request.video_id
+        )
+        evidence_belongs_to_selected_video = (
+            bool(chunks or visual_evidence)
+            and mismatched_transcript_video_evidence == 0
+            and visual_video_matches
+        )
+        logger.info(
+            "Chat stage=evidence_selection video_id=%s evidence_empty=%s "
+            "transcript_chunks=%s visual_evidence=%s mismatched_video_chunks=%s "
+            "visual_video_matches=%s all_evidence_matches_selected_video=%s",
+            request.video_id,
+            not chunks and not visual_evidence,
+            len(chunks),
+            bool(visual_evidence),
+            mismatched_transcript_video_evidence,
+            visual_video_matches,
+            evidence_belongs_to_selected_video,
+        )
+
+        # 4. Call AI service
+        stage = "RAG answer generation"
+        ai_result = cloud_ai_service.generate_rag_answer(
+            question=request.question,
+            video_title=video.title,
+            evidence_chunks=chunks,
+            visual_evidence=visual_evidence,
+            answer_style=request.answer_style or "academic",
+            answer_length=request.answer_length or "medium",
+            show_timestamps=request.show_timestamps if request.show_timestamps is not None else True,
+            show_transcript_evidence=request.show_transcript_evidence if request.show_transcript_evidence is not None else True,
+            retrieval_question=retrieval_question,
+            conversation_history=conversation_history,
+            question_parts=question_interpretation.question_parts,
+        )
+    except (GeminiAPIError, GroqAPIError) as error:
+        _log_chat_failure(stage, error, video_id=request.video_id)
+        http_status = error.status_code if error.status_code in (429, 503) else 502
+        raise HTTPException(status_code=http_status, detail=str(error)) from error
+    except Exception as error:
+        _log_chat_failure(stage, error, video_id=request.video_id)
+        raise
+    found = ai_result.get("found_in_lecture", True)
+    fallback_reason = (
+        _safe_question_for_log(str(ai_result.get("explanation") or "unspecified"))
+        if not found
+        else "none"
     )
-    return result
+    logger.info(
+        "Chat pipeline final video_id=%s retrieved_chunks=%s visual_evidence=%s "
+        "found_in_lecture=%s http_status=200 outcome=%s fallback_reason=%s",
+        request.video_id,
+        len(chunks),
+        bool(visual_evidence),
+        found,
+        "grounded_answer" if found else "evidence_or_grounding_rejected",
+        fallback_reason,
+    )
+    include_ts = request.show_timestamps if request.show_timestamps is not None else True
+    include_transcript_evidence = (
+        request.show_transcript_evidence
+        if request.show_transcript_evidence is not None
+        else True
+    )
+
+    # 5. Persist conversation/message
+    conv, assistant_msg = _persist_chat_exchange(
+        db=db,
+        conversation=conv,
+        current_user=current_user,
+        video_id=request.video_id,
+        video_title=video.title,
+        question=request.question,
+        ai_result=ai_result,
+        include_timestamps=include_ts,
+        include_transcript_evidence=include_transcript_evidence,
+    )
+
+    # 6. Build response model
+    primary_chunk = chunks[0] if chunks else None
+    primary_start_time = ai_result.get("primary_start_time")
+    primary_end_time = ai_result.get("primary_end_time")
+    if primary_start_time is None and chunks:
+        primary_evidence = ai_result.get("primary_evidence", "")
+        cited_chunk = next(
+            (
+                chunk
+                for chunk in chunks
+                if primary_evidence
+                and primary_evidence in str(chunk.get("text", ""))
+            ),
+            primary_chunk if not ai_result.get("primary_timestamp") else None,
+        )
+        if cited_chunk:
+            primary_start_time = cited_chunk["start_time"]
+            primary_end_time = cited_chunk["end_time"]
+    evidence_sources = ai_result.get("evidence_sources")
+    if not isinstance(evidence_sources, list):
+        evidence_sources = chunks
+    visual_evidence_verified = ai_result.get("visual_evidence_verified")
+    if visual_evidence_verified is None:
+        visual_evidence_verified = bool(ai_result.get("visual_explanation"))
+
+    response = ChatResponse(
+        answer=ai_result.get("answer", ""),
+        explanation=ai_result.get("explanation", ""),
+        evidence=ai_result.get("primary_evidence", "")
+        if include_transcript_evidence and found
+        else "",
+        timestamp=ai_result.get("primary_timestamp", "") if include_ts and found else "",
+        start_time=primary_start_time if (found and include_ts) else None,
+        end_time=primary_end_time if (found and include_ts) else None,
+        video_title=video.title,
+        sources=[
+            ChatSourceResponse(
+                chunk_id=ch["chunk_id"],
+                video_id=ch.get("video_id") or request.video_id,
+                video_title=video.title,
+                start_time=ch["start_time"],
+                end_time=ch.get("end_time", ch["start_time"]),
+                timestamp=ch.get("timestamp", ch.get("timestamp_formatted", "")),
+                text=ch["text"],
+                relevance_score=ch.get("relevance_score"),
+            )
+            for ch in (evidence_sources if found else [])
+        ],
+        found_in_lecture=ai_result.get("found_in_lecture", True),
+        conversation_id=conv.id,
+        message_id=assistant_msg.id,
+        visual_evidence=VisualEvidenceResponse(
+            frame_id=visual_evidence["frame_id"],
+            frame_index=visual_evidence["frame_index"],
+            video_id=request.video_id,
+            timestamp=visual_evidence["timestamp"],
+            timestamp_formatted=visual_evidence["timestamp_formatted"],
+            image_url=visual_evidence["image_url"],
+            visual_description=ai_result.get("visual_explanation")
+            or visual_evidence["visual_description"],
+            ocr_text=visual_evidence.get("ocr_text"),
+            relevance_score=None,
+        )
+        if visual_evidence
+        and request.show_visual_evidence
+        and visual_evidence_verified
+        else None,
+    )
+    return response
 
 
-@router.get("/videos/{video_id}/chunks", response_model=List[TranscriptChunkResponse], tags=["Videos"])
+@router.get(
+    "/videos/{video_id}/chunks",
+    response_model=List[TranscriptChunkResponse],
+    tags=["Transcripts"],
+)
 async def get_video_chunks(
     video_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Retrieve all indexed RAG text chunks and timestamp bounds for an owned video."""
-    get_user_video_or_404(video_id, current_user, db)
-    chunks = db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).order_by(TranscriptChunk.chunk_index.asc()).all()
-    if not chunks:
-        chunks = rag_service.index_video_transcripts(video_id, db)
+    """Retrieve indexed transcript chunks for a video belonging to the user."""
+    video = get_user_video_or_404(video_id, current_user, db)
+    chunks = (
+        db.query(TranscriptChunk)
+        .filter(TranscriptChunk.video_id == video.id)
+        .order_by(TranscriptChunk.chunk_index.asc())
+        .all()
+    )
     return chunks
-
-
-@router.post("/videos/{video_id}/reindex", tags=["Videos"])
-def reindex_video(
-    video_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Force re-index the RAG chunks for an owned video.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-    transcript_count = db.query(Transcript).filter(Transcript.video_id == video_id).count()
-    if transcript_count == 0:
-        raise HTTPException(status_code=400, detail="No transcripts found for this video. Process the video first.")
-    chunks = rag_service.index_video_transcripts(video_id, db)
-    return {
-        "video_id": video_id,
-        "chunks_created": len(chunks),
-        "message": f"Successfully re-indexed {len(chunks)} RAG chunks for video '{video.title}'."
-    }
-
-
-@router.get("/search", tags=["Search"])
-def search_learning_content(
-    q: str = "",
-    limit: int = 20,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Search across the authenticated user's videos, transcripts, OCR frame text, and study notes.
-    Strictly isolated to current_user.id.
-    """
-    query_str = (q or "").strip()
-    if not query_str:
-        return {"results": []}
-
-    pattern = f"%{query_str}%"
-    results = []
-
-    # 1. Videos
-    videos = (
-        db.query(Video)
-        .filter(Video.user_id == current_user.id, Video.title.ilike(pattern))
-        .limit(5)
-        .all()
-    )
-    for v in videos:
-        results.append({
-            "type": "video",
-            "video_id": v.id,
-            "video_title": v.title,
-            "preview": f"Status: {v.status}",
-            "timestamp": None,
-            "timestamp_formatted": None
-        })
-
-    # 2. Transcripts
-    transcripts = (
-        db.query(Transcript, Video.title)
-        .join(Video, Transcript.video_id == Video.id)
-        .filter(Video.user_id == current_user.id, Transcript.text.ilike(pattern))
-        .limit(8)
-        .all()
-    )
-    for t, v_title in transcripts:
-        sec = int(t.start_time or 0)
-        ts_fmt = f"{sec // 60:02d}:{sec % 60:02d}"
-        results.append({
-            "type": "transcript",
-            "video_id": t.video_id,
-            "video_title": v_title,
-            "preview": t.text,
-            "timestamp": t.start_time,
-            "timestamp_formatted": ts_fmt
-        })
-
-    # 3. OCR Frame Text
-    frames = (
-        db.query(VideoFrame, Video.title)
-        .join(Video, VideoFrame.video_id == Video.id)
-        .filter(Video.user_id == current_user.id, VideoFrame.ocr_text.ilike(pattern))
-        .limit(6)
-        .all()
-    )
-    for f, v_title in frames:
-        sec = int(f.timestamp or 0)
-        ts_fmt = f"{sec // 60:02d}:{sec % 60:02d}"
-        results.append({
-            "type": "ocr",
-            "video_id": f.video_id,
-            "video_title": v_title,
-            "preview": f.ocr_text,
-            "timestamp": f.timestamp,
-            "timestamp_formatted": ts_fmt
-        })
-
-    # 4. Study Notes
-    notes = (
-        db.query(Note, Video.title)
-        .join(Video, Note.video_id == Video.id)
-        .filter(
-            Video.user_id == current_user.id,
-            (Note.title.ilike(pattern)) | (Note.description.ilike(pattern))
-        )
-        .limit(6)
-        .all()
-    )
-    for n, v_title in notes:
-        results.append({
-            "type": "note",
-            "video_id": n.video_id,
-            "video_title": v_title,
-            "preview": f"{n.title}: {(n.description or '')[:140]}",
-            "timestamp": None,
-            "timestamp_formatted": n.timestamp
-        })
-
-    return {"results": results[:limit]}
-
-
-@router.get("/chat/debug", tags=["RAG Chat"])
-def debug_rag(
-    video_id: int,
-    question: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Debug endpoint for an owned video.
-    """
-    video = get_user_video_or_404(video_id, current_user, db)
-    if not video:
-        raise HTTPException(status_code=404, detail=f"Video {video_id} not found.")
-
-    chunks = rag_service.retrieve_relevant_chunks(
-        video_id=video_id,
-        query=question,
-        top_k=5,
-        db=db
-    )
-
-    # Show transcript count and chunk count
-    transcript_count = db.query(Transcript).filter(Transcript.video_id == video_id).count()
-    chunk_count = db.query(TranscriptChunk).filter(TranscriptChunk.video_id == video_id).count()
-
-    # Sample transcript text
-    sample_transcripts = db.query(Transcript).filter(Transcript.video_id == video_id).limit(3).all()
-    sample_text = [{"time": f"{t.start_time:.0f}s", "text": t.text[:120]} for t in sample_transcripts]
-
-    return {
-        "video_id": video_id,
-        "video_title": video.title,
-        "video_status": video.status,
-        "transcript_count": transcript_count,
-        "chunk_count": chunk_count,
-        "sample_transcripts": sample_text,
-        "question": question,
-        "retrieved_chunks": [
-            {
-                "chunk_index": c["chunk_index"],
-                "timestamp": c["timestamp_formatted"],
-                "relevance_score": c["relevance_score"],
-                "text_preview": c["text"][:200]
-            }
-            for c in chunks
-        ]
-    }
-

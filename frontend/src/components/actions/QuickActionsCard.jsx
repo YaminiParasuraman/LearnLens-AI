@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Zap, FileText, Trophy, BookOpen, Download, Loader2, Check, AlertCircle } from 'lucide-react';
-import { generateNotes, generateQuizzes, downloadNotes } from '../../services/api';
+import { Zap, FileText, Trophy, BookOpen, Loader2, Check, AlertCircle } from 'lucide-react';
+import { generateNotes, generateQuizzes } from '../../services/api';
 
 export default function QuickActionsCard({ videoId, onNavigate, onActionComplete }) {
   const [loadingAction, setLoadingAction] = useState(null);
@@ -48,34 +48,24 @@ export default function QuickActionsCard({ videoId, onNavigate, onActionComplete
       } finally {
         setLoadingAction(null);
       }
-    } else if (actionId === 'download') {
-      setLoadingAction('download');
-      try {
-        await downloadNotes(videoId, `Study_Notes_Video_${videoId}.md`);
-        showNotification('Notes downloaded (.md)!');
-      } catch (err) {
-        showError(err.message || 'Download failed');
-      } finally {
-        setLoadingAction(null);
-      }
     } else if (actionId === 'notes_view') {
       if (onNavigate) onNavigate('notes');
     }
   };
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full">
+    <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-4 shadow-sm dark:shadow-lg flex flex-col justify-between h-full">
       {/* Header */}
       <div>
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
+        <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] dark:border-slate-800/80">
           <div className="flex items-center gap-2">
-            <div className="text-indigo-400">
+            <div className="text-[#2563EB] dark:text-indigo-400">
               <Zap className="w-4 h-4 fill-current" />
             </div>
-            <h3 className="font-semibold text-white text-sm tracking-wide">Quick Actions</h3>
+            <h3 className="font-semibold text-[#172033] dark:text-white text-sm tracking-wide">Quick Actions</h3>
           </div>
           {feedback && (
-            <span className="text-[11px] text-emerald-400 font-medium inline-flex items-center gap-1">
+            <span className="text-[11px] text-[#047857] dark:text-emerald-400 font-medium inline-flex items-center gap-1">
               <Check className="w-3.5 h-3.5 shrink-0" />
               {feedback}
             </span>
@@ -83,20 +73,20 @@ export default function QuickActionsCard({ videoId, onNavigate, onActionComplete
         </div>
 
         {error && (
-          <div className="mt-2.5 p-2 bg-red-500/10 border border-red-500/30 rounded-xl text-[11px] text-red-400 flex items-center gap-1.5">
+          <div className="mt-2.5 p-2 bg-[#FEF2F2] dark:bg-red-500/10 border border-[#FECACA] dark:border-red-500/30 rounded-xl text-[11px] text-[#B91C1C] dark:text-red-400 flex items-center gap-1.5">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{error}</span>
           </div>
         )}
 
-        {/* 2x2 Action Buttons Grid */}
+        {/* Study and quiz actions */}
         <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {/* Primary 1: Generate Notes */}
           <button
             type="button"
             onClick={() => handleAction('notes')}
             disabled={loadingAction !== null || !videoId}
-            className="h-11 px-3 rounded-xl flex items-center gap-2 text-white text-xs font-semibold transition-all duration-150 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500/40 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-11 px-3 rounded-xl flex items-center gap-2 text-white text-xs font-semibold transition-all duration-150 bg-[#2563EB] dark:bg-indigo-600 hover:bg-blue-700 dark:hover:bg-indigo-500 border border-blue-600 dark:border-indigo-500/40 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {loadingAction === 'notes' ? (
               <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
@@ -111,7 +101,7 @@ export default function QuickActionsCard({ videoId, onNavigate, onActionComplete
             type="button"
             onClick={() => handleAction('quiz')}
             disabled={loadingAction !== null || !videoId}
-            className="h-11 px-3 rounded-xl flex items-center gap-2 text-white text-xs font-semibold transition-all duration-150 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500/40 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-11 px-3 rounded-xl flex items-center gap-2 text-white text-xs font-semibold transition-all duration-150 bg-[#7C3AED] dark:bg-indigo-600 hover:bg-purple-700 dark:hover:bg-indigo-500 border border-purple-600 dark:border-indigo-500/40 shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {loadingAction === 'quiz' ? (
               <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
@@ -126,31 +116,17 @@ export default function QuickActionsCard({ videoId, onNavigate, onActionComplete
             type="button"
             onClick={() => handleAction('notes_view')}
             disabled={loadingAction !== null}
-            className="h-11 px-3 rounded-xl flex items-center gap-2 text-slate-200 text-xs font-semibold transition-all duration-150 bg-[#151c30] hover:bg-[#1b243d] border border-slate-700/80 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="h-11 px-3 rounded-xl flex items-center gap-2 text-[#172033] dark:text-slate-200 text-xs font-semibold transition-all duration-150 bg-[#F8FAFC] dark:bg-[#151c30] hover:bg-[#F1F5F9] dark:hover:bg-[#1b243d] border border-[#CBD5E1] dark:border-slate-700/80 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <BookOpen className="w-4 h-4 shrink-0 text-slate-400" />
+            <BookOpen className="w-4 h-4 shrink-0 text-[#475569] dark:text-slate-400" />
             <span className="truncate">View Notes</span>
           </button>
 
-          {/* Secondary 2: Download Notes */}
-          <button
-            type="button"
-            onClick={() => handleAction('download')}
-            disabled={loadingAction !== null || !videoId}
-            className="h-11 px-3 rounded-xl flex items-center gap-2 text-slate-200 text-xs font-semibold transition-all duration-150 bg-[#151c30] hover:bg-[#1b243d] border border-slate-700/80 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {loadingAction === 'download' ? (
-              <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
-            ) : (
-              <Download className="w-4 h-4 shrink-0 text-slate-400" />
-            )}
-            <span className="truncate">Download Notes</span>
-          </button>
         </div>
       </div>
 
-      <div className="mt-3 pt-2 text-[10px] text-slate-500 text-center">
-        1-click lecture processing &amp; exports
+      <div className="mt-3 pt-2 text-[10px] text-[#64748B] dark:text-slate-500 text-center">
+        Generate and review lecture notes, or create a quiz
       </div>
     </div>
   );

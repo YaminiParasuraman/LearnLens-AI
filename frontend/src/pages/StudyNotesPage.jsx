@@ -1,11 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
   FileText,
-  Download,
   Sparkles,
   Loader2,
-  Clock,
-  Play,
   ArrowLeft,
   ChevronDown,
   ChevronUp,
@@ -18,10 +15,66 @@ import {
   Search,
   X
 } from 'lucide-react';
-import { fetchVideos, fetchVideoNotes, generateNotes, downloadNotes } from '../services/api';
-import { parseTimestamp } from '../utils/formatters';
+import {
+  fetchVideos,
+  fetchVideoNotes,
+  generateNotes,
+  getFrameImageUrl,
+  subscribeToDataChanges
+} from '../services/api';
+import { stripNoteTimestampReferences } from '../utils/studyNotes';
 
 const SECTION_CONFIG = {
+  introduction: {
+    icon: '💡',
+    badge: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
+    color: 'text-blue-400'
+  },
+  concepts: {
+    icon: '🧠',
+    badge: 'bg-purple-500/20 text-purple-400 border-purple-500/30',
+    color: 'text-purple-400'
+  },
+  detailed_explanations: {
+    icon: '🧩',
+    badge: 'bg-violet-500/20 text-violet-400 border-violet-500/30',
+    color: 'text-violet-400'
+  },
+  definitions: {
+    icon: '📖',
+    badge: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30',
+    color: 'text-emerald-400'
+  },
+  formulas: {
+    icon: '∑',
+    badge: 'bg-teal-500/20 text-teal-400 border-teal-500/30',
+    color: 'text-teal-400'
+  },
+  examples: {
+    icon: '🧪',
+    badge: 'bg-amber-500/20 text-amber-400 border-amber-500/30',
+    color: 'text-amber-400'
+  },
+  diagrams: {
+    icon: '🖼️',
+    badge: 'bg-rose-500/20 text-rose-400 border-rose-500/30',
+    color: 'text-rose-400'
+  },
+  code: {
+    icon: '💻',
+    badge: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30',
+    color: 'text-cyan-400'
+  },
+  key_points: {
+    icon: '🎯',
+    badge: 'bg-orange-500/20 text-orange-400 border-orange-500/30',
+    color: 'text-orange-400'
+  },
+  summary: {
+    icon: '📝',
+    badge: 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30',
+    color: 'text-indigo-400'
+  },
   'A. Introduction': {
     icon: '💡',
     badge: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
@@ -64,11 +117,11 @@ const SECTION_CONFIG = {
   }
 };
 
-/** Formats text with markdown headings, bold terms, code, and clickable timestamps */
-function FormattedContent({ text, onSeekTimestamp }) {
+/** Formats note text with headings, bold terms, and inline code. */
+function FormattedContent({ text }) {
   if (!text) return null;
 
-  const lines = text.split('\n');
+  const lines = stripNoteTimestampReferences(text).split('\n');
 
   return (
     <div className="space-y-2">
@@ -85,7 +138,7 @@ function FormattedContent({ text, onSeekTimestamp }) {
               className="text-xs font-bold text-indigo-300 mt-3 mb-1 tracking-wide flex items-center gap-1.5"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
-              <span>{renderFormattedSpans(headingText, onSeekTimestamp)}</span>
+              <span>{renderFormattedSpans(headingText)}</span>
             </h4>
           );
         }
@@ -96,7 +149,7 @@ function FormattedContent({ text, onSeekTimestamp }) {
           return (
             <div key={idx} className="flex items-start gap-2 text-xs text-slate-200 leading-relaxed pl-1">
               <span className="text-indigo-400 mt-1 shrink-0">•</span>
-              <div className="flex-1">{renderFormattedSpans(bulletText, onSeekTimestamp)}</div>
+              <div className="flex-1">{renderFormattedSpans(bulletText)}</div>
             </div>
           );
         }
@@ -104,7 +157,7 @@ function FormattedContent({ text, onSeekTimestamp }) {
         // Regular paragraph line
         return (
           <p key={idx} className="text-xs text-slate-300 leading-relaxed">
-            {renderFormattedSpans(trimmed, onSeekTimestamp)}
+            {renderFormattedSpans(trimmed)}
           </p>
         );
       })}
@@ -112,10 +165,9 @@ function FormattedContent({ text, onSeekTimestamp }) {
   );
 }
 
-/** Parses [MM:SS] timestamps, **bold**, and `code` inside a text line */
-function renderFormattedSpans(text, onSeekTimestamp) {
-  // Regex to match [MM:SS], **bold**, and `code`
-  const regex = /(\[\d{1,2}:\d{2}\])|(\*\*.*?\*\*)|(`.*?`)/g;
+/** Parses **bold** and `code` inside a text line. */
+function renderFormattedSpans(text) {
+  const regex = /(\*\*.*?\*\*)|(`.*?`)/g;
   const parts = [];
   let lastIndex = 0;
   let match;
@@ -126,25 +178,7 @@ function renderFormattedSpans(text, onSeekTimestamp) {
     }
 
     const token = match[0];
-    if (token.startsWith('[') && token.endsWith(']')) {
-      // Clickable Timestamp
-      const ts = token.slice(1, -1);
-      parts.push(
-        <button
-          key={match.index}
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (onSeekTimestamp) onSeekTimestamp(parseTimestamp(ts));
-          }}
-          title={`Seek video to ${ts}`}
-          className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-950/80 text-blue-400 hover:bg-blue-900 border border-blue-800/50 mx-1 transition cursor-pointer"
-        >
-          <Clock className="w-2.5 h-2.5" />
-          <span>{ts}</span>
-        </button>
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
+    if (token.startsWith('**') && token.endsWith('**')) {
       // Bold text
       parts.push(
         <strong key={match.index} className="font-semibold text-white">
@@ -173,14 +207,13 @@ function renderFormattedSpans(text, onSeekTimestamp) {
   return parts;
 }
 
-export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
+export default function StudyNotesPage({ onSelectTab }) {
   const [videos, setVideos] = useState([]);
   const [selectedVideoId, setSelectedVideoId] = useState(null);
   const [notes, setNotes] = useState([]);
   const [loadingVideos, setLoadingVideos] = useState(true);
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [downloading, setDownloading] = useState(false);
   const [copiedCodeId, setCopiedCodeId] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
   const [notesSearch, setNotesSearch] = useState('');
@@ -189,39 +222,55 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
 
   // Load videos list
   useEffect(() => {
-    async function init() {
+    let cancelled = false;
+    const loadVideos = async () => {
       try {
-        const list = await fetchVideos();
-        setVideos(list || []);
-        if (list && list.length > 0) {
-          const completed = list.find((v) => v.status === 'Completed');
-          setSelectedVideoId(completed ? completed.id : list[0].id);
-        }
+        const result = await fetchVideos();
+        if (cancelled) return;
+        const list = Array.isArray(result) ? result : [];
+        setVideos(list);
+        setSelectedVideoId((current) =>
+          list.find((video) => Number(video.id) === Number(current))?.id ||
+          list.find((video) => video.status === 'Completed')?.id ||
+          list[0]?.id ||
+          null
+        );
       } catch (err) {
-        setError('Failed to load videos: ' + err.message);
+        if (!cancelled) setError('Failed to load videos: ' + err.message);
       } finally {
-        setLoadingVideos(false);
+        if (!cancelled) setLoadingVideos(false);
       }
-    }
-    init();
+    };
+    loadVideos();
+    const unsubscribe = subscribeToDataChanges('videos', loadVideos);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   // Load notes for selected video
   useEffect(() => {
     if (!selectedVideoId) return;
-    async function load() {
+    let cancelled = false;
+    const load = async () => {
       setLoadingNotes(true);
       setError(null);
       try {
         const data = await fetchVideoNotes(selectedVideoId);
-        setNotes(data || []);
+        if (!cancelled) setNotes(data || []);
       } catch (err) {
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoadingNotes(false);
+        if (!cancelled) setLoadingNotes(false);
       }
-    }
+    };
     load();
+    const unsubscribe = subscribeToDataChanges('notes', load);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [selectedVideoId]);
 
   const handleGenerate = async () => {
@@ -236,20 +285,6 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
       setError(err.message || 'Failed to generate study notes');
     } finally {
       setGenerating(false);
-    }
-  };
-
-  const handleDownloadMarkdown = async () => {
-    if (!selectedVideoId || downloading) return;
-    setDownloading(true);
-    try {
-      const vid = videos.find((v) => v.id === selectedVideoId);
-      const titleSlug = (vid?.title || 'Lecture').replace(/[^a-zA-Z0-9]/g, '_');
-      await downloadNotes(selectedVideoId, `Study_Notes_${titleSlug}.md`);
-    } catch (err) {
-      setError('Download failed: ' + err.message);
-    } finally {
-      setDownloading(false);
     }
   };
 
@@ -284,17 +319,12 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
 
   const selectedVideo = videos.find((v) => v.id === selectedVideoId);
 
-  // Filters: All + 8 Sections
   const filterTabs = [
-    { id: 'All', label: 'All Sections' },
-    { id: 'introduction', label: 'A. Intro' },
-    { id: 'concepts', label: 'B. Concepts' },
-    { id: 'definitions', label: 'C. Definitions' },
-    { id: 'examples', label: 'D. Examples' },
-    { id: 'code', label: 'E. Code' },
-    { id: 'diagrams', label: 'F. Diagrams' },
-    { id: 'key_points', label: 'G. Key Points' },
-    { id: 'summary', label: 'H. Summary' }
+    { id: 'All', label: 'All Topics' },
+    ...Array.from(new Set(notes.map((note) => note.section_key).filter(Boolean))).map((key) => ({
+      id: key,
+      label: key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+    }))
   ];
 
   const filteredNotes = notes.filter((n) => {
@@ -307,15 +337,15 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
     const q = notesSearch.toLowerCase();
     return (
       (n.title && n.title.toLowerCase().includes(q)) ||
-      (n.description && n.description.toLowerCase().includes(q)) ||
+      (n.description && stripNoteTimestampReferences(n.description).toLowerCase().includes(q)) ||
       (n.code_snippet && n.code_snippet.toLowerCase().includes(q))
     );
   });
 
   return (
-    <div className="p-4 md:p-6 max-w-[1400px] mx-auto space-y-6 print-area">
+    <div className="p-3.5 sm:p-4 md:p-6 max-w-[1400px] mx-auto space-y-5 md:space-y-6 print-area">
       {/* Top Banner (Hidden when printing PDF) */}
-      <div className="no-print flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-lg">
+      <div className="no-print flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-lg">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -333,7 +363,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
               </h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Exam-ready notes with code blocks, line-by-line breakdowns, lecture diagrams & source timestamps.
+              Clear, exam-ready notes organized around the ideas that matter.
             </p>
           </div>
         </div>
@@ -377,17 +407,6 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
             <>
               <button
                 type="button"
-                onClick={handleDownloadMarkdown}
-                disabled={downloading}
-                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl border border-slate-700 transition inline-flex items-center gap-1.5"
-                title="Download as Markdown file"
-              >
-                {downloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                Download (.md)
-              </button>
-
-              <button
-                type="button"
                 onClick={handlePrintPDF}
                 className="px-3 py-2 bg-indigo-900/40 hover:bg-indigo-900/60 text-indigo-300 border border-indigo-700/50 text-xs font-semibold rounded-xl transition inline-flex items-center gap-1.5"
                 title="Print or Save as PDF"
@@ -426,16 +445,16 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+            <div className="relative flex-1 sm:flex-none">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={notesSearch}
                 onChange={(e) => setNotesSearch(e.target.value)}
                 placeholder="Search notes..."
                 aria-label="Search within study notes"
-                className="bg-[#121827] border border-slate-800 text-xs text-slate-200 placeholder-slate-500 rounded-xl pl-8 pr-7 py-1.5 w-40 sm:w-44 focus:outline-none focus:border-indigo-500 transition"
+                className="w-full sm:w-44 bg-[#121827] border border-slate-800 text-xs text-slate-200 placeholder-slate-500 rounded-xl pl-8 pr-7 py-2 min-h-[40px] focus:outline-none focus:border-indigo-500 transition"
               />
               {notesSearch && (
                 <button
@@ -466,8 +485,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
           Study Notes: {selectedVideo?.title || 'Lecture Notes'}
         </h1>
         <p className="text-xs text-slate-600 mt-1">
-          Source Duration: {selectedVideo?.duration ? `${Math.floor(selectedVideo.duration / 60)} mins` : 'N/A'} • 
-          Generated from verified lecture transcript & frame evidence.
+          Generated from this lecture’s transcript and available visual evidence.
         </p>
       </div>
 
@@ -484,8 +502,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
             No Study Notes Available for {selectedVideo?.title || 'this video'}
           </h3>
           <p className="text-xs text-slate-400 max-w-lg mx-auto mb-6">
-            Generate 8 structured sections (Introduction, Concepts, Definitions, Examples, Code Blocks,
-            Diagrams, Key Points, Summary) without conversational subtitles or subtitle repetitions.
+            Create concise revision notes from the concepts, explanations, examples, code, and diagrams actually covered.
           </p>
           <button
             type="button"
@@ -509,7 +526,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
       ) : (
         <div className="space-y-4">
           {filteredNotes.map((note) => {
-            const config = SECTION_CONFIG[note.title] || {
+            const config = SECTION_CONFIG[note.section_key] || SECTION_CONFIG[note.title] || {
               icon: '📌',
               badge: 'bg-slate-800 text-slate-300 border-slate-700',
               color: 'text-slate-300'
@@ -524,44 +541,26 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                 {/* Section Header Card */}
                 <div
                   onClick={() => toggleSection(note.id)}
-                  className="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-800/30 transition select-none"
+                  className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5 cursor-pointer hover:bg-slate-800/30 transition select-none"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="text-xl">{config.icon}</span>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-white tracking-wide">
-                          {note.title}
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span className="text-xl shrink-0">{config.icon}</span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-white tracking-wide break-words">
+                          {stripNoteTimestampReferences(note.title)}
                         </h3>
                         <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${config.badge}`}>
                           Exam Note
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Grounded in lecture content • Primary timestamp: {note.timestamp}
+                        Grounded in lecture content
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {/* Timestamp Seek Button */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (onSeekTimestamp) {
-                          onSeekTimestamp(parseTimestamp(note.timestamp));
-                        }
-                        if (onSelectTab) onSelectTab('dashboard');
-                      }}
-                      title="Seek video on Dashboard"
-                      className="no-print font-mono text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-blue-950/70 text-blue-400 hover:bg-blue-900 border border-blue-900/40 inline-flex items-center gap-1.5 transition"
-                    >
-                      <Clock className="w-3 h-3" />
-                      <span>[{note.timestamp}]</span>
-                      <Play className="w-2.5 h-2.5 fill-current ml-0.5" />
-                    </button>
-
                     {/* Collapse / Expand Toggle */}
                     <div className="no-print text-slate-400 hover:text-white p-1">
                       {isCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
@@ -573,7 +572,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                 {!isCollapsed && (
                   <div className="p-5 pt-1 border-t border-slate-800/60 space-y-4">
                     {/* Main Structured Text Content */}
-                    <FormattedContent text={note.description} onSeekTimestamp={onSeekTimestamp} />
+                    <FormattedContent text={note.description} />
 
                     {/* Special Display: Programming Code Block (Section E) */}
                     {note.code_snippet && (
@@ -629,7 +628,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                               <Code2 className="w-3.5 h-3.5 text-cyan-400" />
                               Line-by-Line Explanation:
                             </h5>
-                            <FormattedContent text={note.code_explanation} onSeekTimestamp={onSeekTimestamp} />
+                            <FormattedContent text={note.code_explanation} />
                           </div>
                         )}
                       </div>
@@ -642,18 +641,19 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                           <div className="flex items-center gap-2">
                             <ImageIcon className="w-4 h-4 text-rose-400" />
                             <h5 className="text-xs font-bold text-white">
-                              Actual Lecture Slide / Diagram Frame
+                              {stripNoteTimestampReferences(note.title)}
                             </h5>
                           </div>
-                          <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                            Captured at [{note.timestamp}]
-                          </span>
                         </div>
 
                         {/* Render Actual Video Frame Image */}
                         <div className="relative rounded-xl overflow-hidden border border-slate-700 bg-black/40 group">
                           <img
-                            src={note.frame_image_url || `/api/videos/${note.video_id}/frames/${note.frame_id}/image`}
+                            src={
+                              note.frame_id
+                                ? getFrameImageUrl(note.video_id, note.frame_id)
+                                : note.frame_image_url
+                            }
                             alt="Lecture Diagram Slide"
                             className="w-full max-h-80 object-contain mx-auto"
                             onError={(e) => {
@@ -663,7 +663,7 @@ export default function StudyNotesPage({ onSeekTimestamp, onSelectTab }) {
                         </div>
 
                         <p className="text-[11px] text-slate-400 italic text-center">
-                          Figure: Official educational slide from video lecture demonstrating core architecture.
+                          {stripNoteTimestampReferences(note.description).split('\n').filter(Boolean).slice(0, 2).join(' ')}
                         </p>
                       </div>
                     )}

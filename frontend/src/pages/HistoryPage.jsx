@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   MessageSquare,
   Clock,
@@ -13,7 +13,12 @@ import {
   Search,
   X
 } from 'lucide-react';
-import { fetchConversations, deleteConversation, fetchVideos } from '../services/api';
+import {
+  fetchConversations,
+  deleteConversation,
+  fetchVideos,
+  subscribeToDataChanges
+} from '../services/api';
 
 export default function HistoryPage({ onSelectTab }) {
   const [conversations, setConversations] = useState([]);
@@ -25,6 +30,7 @@ export default function HistoryPage({ onSelectTab }) {
   const [convToDelete, setConvToDelete] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState(null);
+  const selectedConvRef = useRef(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -36,10 +42,10 @@ export default function HistoryPage({ onSelectTab }) {
       ]);
       setConversations(convs || []);
       setVideos(vids || []);
-      if (convs && convs.length > 0 && !selectedConv) {
+      if (convs && convs.length > 0 && !selectedConvRef.current) {
         setSelectedConv(convs[0]);
-      } else if (convs && convs.length > 0 && selectedConv) {
-        const found = convs.find((c) => c.id === selectedConv.id);
+      } else if (convs && convs.length > 0 && selectedConvRef.current) {
+        const found = convs.find((c) => c.id === selectedConvRef.current.id);
         setSelectedConv(found || convs[0]);
       } else {
         setSelectedConv(null);
@@ -52,7 +58,16 @@ export default function HistoryPage({ onSelectTab }) {
   };
 
   useEffect(() => {
+    selectedConvRef.current = selectedConv;
+  }, [selectedConv]);
+
+  useEffect(() => {
     loadData();
+    const unsubscribe = subscribeToDataChanges(
+      ['videos', 'conversations'],
+      loadData
+    );
+    return unsubscribe;
   }, [selectedVideoFilter]);
 
   const handleConfirmDelete = async () => {
@@ -199,8 +214,8 @@ export default function HistoryPage({ onSelectTab }) {
                   onClick={() => setSelectedConv(c)}
                   className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
                     isSelected
-                      ? 'bg-[#151c32] border-indigo-500/80 text-white shadow-md'
-                      : 'bg-[#121827] border-slate-800/80 text-slate-300 hover:bg-[#151d30]'
+                      ? 'bg-[#EEF2FF] dark:bg-[#151c32] border-[#C7D2FE] dark:border-indigo-500/80 text-[#3730A3] dark:text-white shadow-sm dark:shadow-md'
+                      : 'bg-white dark:bg-[#121827] border-[#E2E8F0] dark:border-slate-800/80 text-[#172033] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-[#151d30]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -279,22 +294,22 @@ export default function HistoryPage({ onSelectTab }) {
                           <div
                             className={`max-w-[85%] rounded-2xl p-3 text-xs leading-relaxed ${
                               isUser
-                                ? 'bg-indigo-600 text-white rounded-tr-none'
-                                : 'bg-[#151c30] border border-slate-800 text-slate-200 rounded-tl-none space-y-2'
+                                ? 'bg-[#EEF2FF] dark:bg-indigo-600 text-[#3730A3] dark:text-white border border-[#C7D2FE] dark:border-transparent rounded-tr-none font-medium'
+                                : 'bg-[#F8FAFC] dark:bg-[#151c30] border border-[#E2E8F0] dark:border-slate-800 text-[#172033] dark:text-slate-200 rounded-tl-none space-y-2'
                             }`}
                           >
                             <p className="select-text whitespace-pre-wrap">{m.text}</p>
 
                             {/* Evidence citation attached to message */}
                             {m.evidence_timestamp && (
-                              <div className="pt-1.5 border-t border-slate-700/60 text-[11px] flex items-center gap-1.5 text-emerald-400 font-medium">
+                              <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-slate-700/60 text-[11px] flex items-center gap-1.5 text-[#047857] dark:text-emerald-400 font-medium">
                                 <Clock className="w-3 h-3 shrink-0" />
                                 <span>Lecture Citation: [{m.evidence_timestamp}]</span>
                               </div>
                             )}
 
                             {m.evidence_text && (
-                              <p className="text-[11px] text-slate-400 italic bg-black/30 p-2 rounded-lg border border-slate-800/80">
+                              <p className="text-[11px] text-[#475569] dark:text-slate-400 italic bg-white dark:bg-black/30 p-2 rounded-lg border border-[#E2E8F0] dark:border-slate-800/80">
                                 "{m.evidence_text}"
                               </p>
                             )}

@@ -2,6 +2,27 @@
 const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const API_BASE = rawApiUrl ? `${rawApiUrl}/api` : '/api';
 
+export const DATA_CHANGED_EVENT = 'learnlens:data-changed';
+
+export function notifyDataChanged(resource) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { resource } }));
+  }
+}
+
+export function subscribeToDataChanges(resources, callback) {
+  if (typeof window === 'undefined') return () => {};
+  const subscribedResources = new Set(Array.isArray(resources) ? resources : [resources]);
+  const handleDataChanged = (event) => {
+    const resource = event.detail?.resource;
+    if (resource === '*' || subscribedResources.has(resource)) {
+      callback(resource);
+    }
+  };
+  window.addEventListener(DATA_CHANGED_EVENT, handleDataChanged);
+  return () => window.removeEventListener(DATA_CHANGED_EVENT, handleDataChanged);
+}
+
 function isTokenExpired(token) {
   if (!token || typeof token !== 'string') return true;
   try {
@@ -86,7 +107,9 @@ export async function updateUserProfile({ full_name, email }) {
     const err = await res.json().catch(() => ({ detail: 'Failed to update profile' }));
     throw new Error(err.detail || 'Failed to update profile');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('user');
+  return data;
 }
 
 export async function updateUserPassword({ current_password, new_password }) {
@@ -129,7 +152,9 @@ export async function saveUserPreferences(preferences) {
     const err = await res.json().catch(() => ({ detail: 'Failed to save preferences' }));
     throw new Error(err.detail || 'Failed to save preferences');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('preferences');
+  return data;
 }
 
 export async function clearUserChatHistory() {
@@ -142,7 +167,9 @@ export async function clearUserChatHistory() {
     const err = await res.json().catch(() => ({ detail: 'Failed to clear chat history' }));
     throw new Error(err.detail || 'Failed to clear chat history');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('conversations');
+  return data;
 }
 
 // ─── Videos ─────────────────────────────────────────────
@@ -165,7 +192,12 @@ export async function fetchVideoDetail(videoId) {
   const res = await fetch(`${API_BASE}/videos/${videoId}`, {
     headers: { ...getAuthHeader() }
   });
-  if (!res.ok) throw new Error('Failed to fetch video details');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const error = new Error(err.detail || `Failed to fetch video details (${res.status})`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 
@@ -175,27 +207,40 @@ export async function deleteVideo(videoId) {
     headers: { ...getAuthHeader() }
   });
   if (!res.ok) throw new Error('Failed to delete video');
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('videos');
+  return data;
 }
 
 export async function fetchVideoStatus(videoId) {
   const res = await fetch(`${API_BASE}/videos/${videoId}/status`, {
     headers: { ...getAuthHeader() }
   });
-  if (!res.ok) throw new Error('Failed to fetch video status');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const error = new Error(err.detail || `Failed to fetch video status (${res.status})`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 
-export async function retryVideoProcessing(videoId) {
+export async function retryVideoProcessing(videoId, frameInterval = 10) {
   const res = await fetch(`${API_BASE}/videos/${videoId}/retry`, {
     method: 'POST',
-    headers: { ...getAuthHeader() }
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...getAuthHeader()
+    },
+    body: new URLSearchParams({ frame_interval: String(frameInterval) })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to retry processing' }));
     throw new Error(err.detail || 'Failed to retry processing');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('videos');
+  return data;
 }
 
 export async function fetchVideoFrames(videoId) {
@@ -215,14 +260,17 @@ export async function runOcrOnFrames(videoId) {
     const err = await res.json().catch(() => ({ detail: 'OCR processing failed' }));
     throw new Error(err.detail || 'OCR processing failed');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('videos');
+  return data;
 }
 
-export async function uploadVideo(file, onProgress) {
+export async function uploadVideo(file, onProgress, frameInterval = 10) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('frame_interval', String(frameInterval));
 
     xhr.open('POST', `${API_BASE}/videos/upload`);
     const token = localStorage.getItem('learnlens_token');
@@ -238,7 +286,13 @@ export async function uploadVideo(file, onProgress) {
 
     xhr.onload = () => {
       if (xhr.status === 201) {
-        resolve(JSON.parse(xhr.responseText));
+        try {
+          const data = JSON.parse(xhr.responseText);
+          notifyDataChanged('videos');
+          resolve(data);
+        } catch (error) {
+          reject(error);
+        }
       } else {
         try {
           const err = JSON.parse(xhr.responseText);
@@ -267,7 +321,9 @@ export async function addYouTubeVideo({ url, title, frame_interval }) {
     const err = await res.json().catch(() => ({ detail: 'Failed to add YouTube video' }));
     throw new Error(err.detail || 'Failed to add YouTube video');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('videos');
+  return data;
 }
 
 // ─── Notes, Conversations, Quizzes ──────────────────────
@@ -298,30 +354,9 @@ export async function generateNotes(videoId) {
     const err = await res.json().catch(() => ({ detail: 'Failed to generate study notes' }));
     throw new Error(err.detail || 'Failed to generate study notes');
   }
-  return res.json();
-}
-
-export function getNotesDownloadUrl(videoId) {
-  const token = localStorage.getItem('learnlens_token');
-  return token
-    ? `${API_BASE}/videos/${videoId}/notes/download?token=${encodeURIComponent(token)}`
-    : `${API_BASE}/videos/${videoId}/notes/download`;
-}
-
-export async function downloadNotes(videoId, filename = 'Study_Notes.md') {
-  const res = await fetch(`${API_BASE}/videos/${videoId}/notes/download`, {
-    headers: { ...getAuthHeader() }
-  });
-  if (!res.ok) throw new Error('Failed to download notes');
-  const blob = await res.blob();
-  const url = window.URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.URL.revokeObjectURL(url);
+  const data = await res.json();
+  notifyDataChanged('notes');
+  return data;
 }
 
 export async function fetchConversations(videoId) {
@@ -349,7 +384,9 @@ export async function deleteConversation(conversationId) {
     headers: { ...getAuthHeader() }
   });
   if (!res.ok) throw new Error('Failed to delete conversation');
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('conversations');
+  return data;
 }
 
 export async function fetchQuizzes(videoId) {
@@ -378,7 +415,9 @@ export async function generateQuizzes(videoId, numQuestions = 4) {
     const err = await res.json().catch(() => ({ detail: 'Failed to generate quiz' }));
     throw new Error(err.detail || 'Failed to generate quiz');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('quizzes');
+  return data;
 }
 
 export async function submitQuizAnswers(videoId, answers) {
@@ -394,7 +433,9 @@ export async function submitQuizAnswers(videoId, answers) {
     const err = await res.json().catch(() => ({ detail: 'Failed to submit quiz answers' }));
     throw new Error(err.detail || 'Failed to submit quiz answers');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('quizzes');
+  return data;
 }
 
 // ─── RAG Chat ────────────────────────────────────────────
@@ -417,16 +458,19 @@ export async function sendChatMessage({ video_id, question, top_k = 3, conversat
     const err = await res.json().catch(() => ({ detail: 'Chat request failed' }));
     throw new Error(err.detail || 'Chat request failed');
   }
-  return res.json();
+  const data = await res.json();
+  notifyDataChanged('conversations');
+  return data;
 }
 
 // ─── Search ─────────────────────────────────────────────
 
-export async function searchContent(query) {
+export async function searchContent(query, { signal } = {}) {
   const q = encodeURIComponent((query || '').trim());
   if (!q) return { results: [] };
   const res = await fetch(`${API_BASE}/search?q=${q}`, {
-    headers: { ...getAuthHeader() }
+    headers: { ...getAuthHeader() },
+    signal,
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Search failed' }));

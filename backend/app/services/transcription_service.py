@@ -4,7 +4,7 @@ import logging
 import shutil
 import tempfile
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Callable
 
 from app.core.config import settings
 from app.utils.ffmpeg import get_video_duration, format_seconds, split_audio_into_chunks
@@ -89,7 +89,11 @@ class CloudTranscriptionService:
             )
             return self._whisper_model
 
-    def _transcribe_with_faster_whisper(self, audio_path: Path) -> List[Dict[str, Any]]:
+    def _transcribe_with_faster_whisper(
+        self,
+        audio_path: Path,
+        progress_callback: Optional[Callable[[float], None]] = None,
+    ) -> List[Dict[str, Any]]:
         """Transcribe 16kHz mono WAV using cached Faster-Whisper model with VAD filtering."""
         import time as _t
         t0 = _t.perf_counter()
@@ -103,14 +107,18 @@ class CloudTranscriptionService:
         results: List[Dict[str, Any]] = []
         for idx, seg in enumerate(segments_iter):
             text = (seg.text or "").strip()
-            if not text:
-                continue
-            results.append({
-                "segment_id": f"#{idx + 100}",
-                "start_time": round(float(seg.start), 2),
-                "end_time": round(float(seg.end), 2),
-                "text": text,
-            })
+            if text:
+                results.append({
+                    "segment_id": f"#{idx + 100}",
+                    "start_time": round(float(seg.start), 2),
+                    "end_time": round(float(seg.end), 2),
+                    "text": text,
+                })
+            audio_duration = getattr(info, "duration", None)
+            if progress_callback and audio_duration and audio_duration > 0:
+                progress_callback(min(1.0, float(seg.end) / audio_duration))
+        if progress_callback:
+            progress_callback(1.0)
         elapsed = _t.perf_counter() - t0
         logger.info(
             f"Faster-Whisper transcribed {len(results)} segments (lang={getattr(info, 'language', 'en')}) in {elapsed:.2f}s"
@@ -131,7 +139,8 @@ class CloudTranscriptionService:
         self,
         audio_path: Path,
         video_title: str = "Lecture",
-        duration: Optional[float] = None
+        duration: Optional[float] = None,
+        progress_callback: Optional[Callable[[float], None]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Main entry point for speech-to-text:
@@ -143,6 +152,8 @@ class CloudTranscriptionService:
         """
         if not audio_path.exists() or audio_path.stat().st_size == 0:
             logger.warning(f"Audio file {audio_path} does not exist or is empty.")
+            if progress_callback:
+                progress_callback(1.0)
             return generate_fallback_mock_transcripts(video_title, duration or 60.0)
 
         if duration is None or duration <= 0:
@@ -151,7 +162,7 @@ class CloudTranscriptionService:
         # 1. Prefer local Faster-Whisper (CPU INT8, cached singleton model)
         if getattr(settings, "USE_LOCAL_FASTER_WHISPER", True):
             try:
-                fw_segments = self._transcribe_with_faster_whisper(audio_path)
+                fw_segments = self._transcribe_with_faster_whisper(audio_path, progress_callback)
                 if fw_segments:
                     return fw_segments
             except Exception as fw_err:
@@ -160,6 +171,8 @@ class CloudTranscriptionService:
         # 2. If no cloud credentials configured, return realistic structured fallback
         if not self.is_cloud_configured():
             logger.info("No cloud STT API key configured (GEMINI_API_KEY/GROQ_API_KEY). Using fallback mock transcription.")
+            if progress_callback:
+                progress_callback(1.0)
             return generate_fallback_mock_transcripts(video_title, duration)
 
         temp_chunks_dir = None
@@ -179,15 +192,23 @@ class CloudTranscriptionService:
                 logger.info(f"Transcribing audio chunk {chunk_idx + 1}/{len(chunks)} (offset {offset:.1f}s)...")
                 chunk_segments = self._transcribe_single_chunk(chunk_file, video_title, offset, chunk_dur)
                 all_segments.extend(chunk_segments)
+                if progress_callback:
+                    progress_callback((chunk_idx + 1) / len(chunks))
 
             # Ensure segments have unique segment_ids
             for idx, seg in enumerate(all_segments):
                 seg["segment_id"] = f"#{idx + 100}"
 
-            return all_segments if all_segments else generate_fallback_mock_transcripts(video_title, duration)
+            if not all_segments:
+                if progress_callback:
+                    progress_callback(1.0)
+                return generate_fallback_mock_transcripts(video_title, duration)
+            return all_segments
 
         except Exception as e:
             logger.error(f"Cloud transcription failed: {e}. Falling back to mock transcription.", exc_info=True)
+            if progress_callback:
+                progress_callback(1.0)
             return generate_fallback_mock_transcripts(video_title, duration)
 
         finally:
@@ -236,10 +257,13 @@ class CloudTranscriptionService:
         Uses Google Gemini via official google-genai SDK.
         Sends audio and requests structured JSON transcript with start_time & end_time.
         """
-        from google import genai
         from google.genai import types
+        from app.services.ai_service import (
+            GeminiAPIError,
+            cloud_ai_service,
+        )
 
-        client = genai.Client(api_key=self.gemini_api_key)
+        client = cloud_ai_service._get_genai_client()
 
         prompt = (
             f"You are an expert audio transcription tool. Transcribe this lecture audio for '{video_title}'.\n"
@@ -257,22 +281,37 @@ class CloudTranscriptionService:
 
         try:
             # Try models in priority order based on actual availability on this key
-            model_candidates = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
+            model_candidates = [
+                "gemini-3.5-flash",
+                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-2.5-flash",
+            ]
             response = None
             last_err = None
 
             for m in model_candidates:
                 try:
-                    response = client.models.generate_content(
-                        model=m,
-                        contents=[uploaded_file, prompt],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json"
-                        )
+                    response = cloud_ai_service._call_gemini_with_retry(
+                        "Audio transcription",
+                        m,
+                        lambda model=m: client.models.generate_content(
+                            model=model,
+                            contents=[uploaded_file, prompt],
+                            config=types.GenerateContentConfig(
+                                response_mime_type="application/json",
+                                max_output_tokens=4000,
+                            ),
+                        ),
                     )
                     if response and response.text:
                         logger.info(f"Transcription completed by model: {m}")
                         break
+                except GeminiAPIError as model_err:
+                    last_err = model_err
+                    if model_err.status_code != 404:
+                        raise
+                    logger.debug(f"Transcription model {m} unavailable: {model_err}")
                 except Exception as model_err:
                     last_err = model_err
                     logger.debug(f"Transcription model {m} failed: {model_err}")

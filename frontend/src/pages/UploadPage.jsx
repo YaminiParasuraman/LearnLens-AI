@@ -13,19 +13,23 @@ import {
   Info
 } from 'lucide-react';
 import { uploadVideo } from '../services/api';
+import { usePreferences } from '../contexts/PreferencesContext';
 
 const ALLOWED_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'];
 const MAX_SIZE_MB = 100;
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 
 export default function UploadPage({ onUploadComplete }) {
+  const { preferences } = usePreferences();
   const [dragOver, setDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [frameInterval, setFrameInterval] = useState(null);
   const [result, setResult] = useState(null); // { success, message, video }
   const [error, setError] = useState(null);
   const inputRef = useRef(null);
+  const frameIntervalValue = frameInterval ?? String(preferences.frameInterval || '10');
 
   const validateFile = (file) => {
     if (!file) return 'No file selected.';
@@ -68,6 +72,11 @@ export default function UploadPage({ onUploadComplete }) {
 
   const handleUpload = async () => {
     if (!selectedFile) return;
+    const intervalSeconds = Number(frameIntervalValue);
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 120) {
+      setError('Frame extraction interval must be a whole number between 1 and 120 seconds.');
+      return;
+    }
 
     setUploading(true);
     setError(null);
@@ -75,10 +84,10 @@ export default function UploadPage({ onUploadComplete }) {
     setProgress(0);
 
     try {
-      const video = await uploadVideo(selectedFile, setProgress);
+      const video = await uploadVideo(selectedFile, setProgress, intervalSeconds);
       setResult({
         success: true,
-        message: `"${video.title}" uploaded successfully! Processing will begin shortly.`,
+        message: `"${video.title}" uploaded. Your video is becoming ready while its transcript and frames are processed.`,
         video
       });
       setSelectedFile(null);
@@ -183,7 +192,22 @@ export default function UploadPage({ onUploadComplete }) {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label htmlFor="upload-frame-interval" className="text-xs text-slate-300">
+              Frame every
+            </label>
+            <input
+              id="upload-frame-interval"
+              type="number"
+              min="1"
+              max="120"
+              step="1"
+              value={frameIntervalValue}
+              onChange={(event) => setFrameInterval(event.target.value)}
+              aria-label="Frame extraction interval in seconds"
+              className="w-16 px-2 py-2 rounded-xl bg-[#151c30] border border-slate-700 text-xs text-white outline-none focus:border-indigo-500"
+            />
+            <span className="text-xs text-slate-400">sec</span>
             <button
               type="button"
               onClick={clearSelection}
@@ -196,7 +220,7 @@ export default function UploadPage({ onUploadComplete }) {
               onClick={handleUpload}
               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-sm cursor-pointer"
             >
-              Upload &amp; Process Video
+              Extract &amp; Process
             </button>
           </div>
         </div>
@@ -260,7 +284,7 @@ export default function UploadPage({ onUploadComplete }) {
             Accepted formats: <span className="text-slate-300">MP4, MOV, WebM, M4V</span> &bull; Maximum file size: <span className="text-slate-300">{MAX_SIZE_MB} MB</span>.
           </p>
           <p>
-            Uploaded lectures are processed in the background to extract speech-to-text transcripts, key video frames, OCR text, and RAG embeddings.
+            Uploaded lectures are processed in the background to extract speech-to-text transcripts, key video frames, and RAG embeddings.
           </p>
         </div>
       </div>

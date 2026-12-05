@@ -29,18 +29,22 @@ class Settings(BaseSettings):
     
     # Cloud AI API Key (Gemini)
     GEMINI_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
+        # Groq Task-Based Model Selection
+    GROQ_FAST_MODEL: str = "openai/gpt-oss-20b"
+    GROQ_ACCURATE_MODEL: str = "openai/gpt-oss-120b"
 
     # Local Faster-Whisper STT (CPU INT8 for 8 GB RAM)
     USE_LOCAL_FASTER_WHISPER: bool = True
-    WHISPER_MODEL_SIZE: str = "small"       # "small" (default) or "base" (faster)
+    WHISPER_MODEL_SIZE: str = "base"
     WHISPER_DEVICE: str = "cpu"
     WHISPER_COMPUTE_TYPE: str = "int8"
     WHISPER_CPU_THREADS: int = 4
 
-    # Frame Extraction (configurable sampling & lightweight deduplication)
-    FRAME_INTERVAL_SECONDS: int = 15
-    FRAME_MAX_WIDTH: int = 640
-    FRAME_DEDUP_THRESHOLD: float = 0.985
+    # Frame Extraction
+    FRAME_INTERVAL_SECONDS: int = 10
+    FRAME_MAX_WIDTH: int = 960
 
     # Embedding & RAG Indexing
     EMBEDDING_BATCH_SIZE: int = 32
@@ -59,10 +63,21 @@ class Settings(BaseSettings):
     ALLOWED_EXTENSIONS: List[str] = [".mp4", ".mov", ".webm", ".m4v"]
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=BASE_DIR / ".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore"
     )
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """Normalize DATABASE_URL for SQLAlchemy (supports SQLite and Render/Supabase PostgreSQL)."""
+        url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):
+            return url.replace("postgres://", "postgresql+psycopg2://", 1)
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        return url
 
     @property
     def max_upload_bytes(self) -> int:

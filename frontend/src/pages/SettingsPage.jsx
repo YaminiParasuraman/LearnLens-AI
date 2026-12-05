@@ -26,9 +26,12 @@ import {
   Loader2,
   Eye,
   EyeOff,
-  Layers
+  Layers,
+  ArrowLeft,
+  LogOut
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { usePreferences } from '../contexts/PreferencesContext';
 import { 
   updateUserProfile, 
   updateUserPassword, 
@@ -37,8 +40,9 @@ import {
   clearUserChatHistory 
 } from '../services/api';
 
-export default function SettingsPage() {
-  const { user, updateUser } = useAuth();
+export default function SettingsPage({ onSelectTab }) {
+  const { user, updateUser, logout } = useAuth();
+  const { preferences, updatePreferences } = usePreferences();
 
   // ─── 1. Profile Settings State ───
   const [fullName, setFullName] = useState(user?.full_name || '');
@@ -56,8 +60,8 @@ export default function SettingsPage() {
   const [passwordUpdating, setPasswordUpdating] = useState(false);
 
   // ─── 3. Appearance Settings State ───
-  const [theme, setTheme] = useState('dark');
-  const [accentColor, setAccentColor] = useState('indigo');
+  const [theme, setTheme] = useState(preferences?.theme || 'dark');
+  const [accentColor, setAccentColor] = useState(preferences?.accentColor || 'indigo');
 
   // ─── 4. AI Preferences State ───
   const [answerStyle, setAnswerStyle] = useState('academic');
@@ -68,7 +72,7 @@ export default function SettingsPage() {
 
   // ─── 5. Video Processing Settings State ───
   const [transcriptPreference, setTranscriptPreference] = useState('hybrid');
-  const [frameInterval, setFrameInterval] = useState('15');
+  const [frameInterval, setFrameInterval] = useState('10');
   const [ocrPreference, setOcrPreference] = useState(true);
 
   // ─── 6. Notification Settings State ───
@@ -104,6 +108,16 @@ export default function SettingsPage() {
       setEmail(user.email || '');
     }
   }, [user]);
+
+  // Sync theme when preferences change
+  useEffect(() => {
+    if (preferences?.theme) {
+      setTheme(preferences.theme);
+    }
+    if (preferences?.accentColor) {
+      setAccentColor(preferences.accentColor);
+    }
+  }, [preferences?.theme, preferences?.accentColor]);
 
   // Load preferences from database on initial render
   useEffect(() => {
@@ -180,6 +194,11 @@ export default function SettingsPage() {
   // Save All Platform Preferences to Database
   const handleSavePreferences = async (e) => {
     if (e) e.preventDefault();
+    const intervalSeconds = Number(frameInterval);
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 120) {
+      showToast('error', 'Frame extraction interval must be a whole number between 1 and 120 seconds.');
+      return;
+    }
     setSavingGlobal(true);
 
     const preferencesPayload = {
@@ -191,7 +210,7 @@ export default function SettingsPage() {
       showTranscriptEvidence,
       showVisualEvidence,
       transcriptPreference,
-      frameInterval,
+      frameInterval: String(intervalSeconds),
       ocrPreference,
       enableNotifications,
       processingCompletionAlerts,
@@ -204,8 +223,8 @@ export default function SettingsPage() {
     };
 
     try {
-      await saveUserPreferences(preferencesPayload);
-      showToast('success', 'All preferences saved to your account in the database!');
+      await updatePreferences(preferencesPayload);
+      showToast('success', 'All preferences saved and synced across the app!');
     } catch (err) {
       showToast('error', err.message || 'Failed to save preferences.');
     } finally {
@@ -280,16 +299,28 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="p-4 md:p-6 space-y-6 max-w-5xl mx-auto">
+    <div className="p-3.5 sm:p-4 md:p-6 space-y-5 md:space-y-6 max-w-5xl mx-auto overflow-x-hidden">
       {/* ─── Page Header ─── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Settings &amp; Preferences
-          </h1>
-          <p className="text-slate-400 text-xs sm:text-sm mt-1">
-            Personalize your AI learning experience, video processing and account preferences.
-          </p>
+        <div className="flex items-center gap-3">
+          {onSelectTab && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('dashboard')}
+              aria-label="Back to Home"
+              className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition cursor-pointer shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+              Settings &amp; Preferences
+            </h1>
+            <p className="text-slate-400 text-xs sm:text-sm mt-1">
+              Personalize your AI learning experience, video processing and account preferences.
+            </p>
+          </div>
         </div>
 
         {/* Global Save Button */}
@@ -495,7 +526,7 @@ export default function SettingsPage() {
           </div>
 
           {/* Account Information */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-[#12182b]/60 border border-slate-800/60 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 p-4 rounded-xl bg-[#12182b]/60 border border-slate-800/60 text-xs">
             <div>
               <span className="text-slate-500 block uppercase font-medium">Account Role</span>
               <span className="text-slate-200 font-semibold text-sm">Student (Verified)</span>
@@ -508,12 +539,29 @@ export default function SettingsPage() {
               <span className="text-slate-500 block uppercase font-medium">Database Status</span>
               <span className="text-emerald-400 font-semibold text-sm flex items-center gap-1.5 mt-0.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                Active SQLite Sync
+                Active PostgreSQL Sync
               </span>
             </div>
           </div>
 
-          {/* Danger Zone: Delete Account */}
+          {/* Danger Zone: Log Out & Delete Account */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-[#12182b] border border-slate-800/80">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-200">Sign Out</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Log out of your LearnLens AI session on this device
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-200 transition cursor-pointer self-start sm:self-auto min-h-[40px]"
+            >
+              <LogOut className="w-4 h-4 text-slate-400" />
+              <span>Log Out</span>
+            </button>
+          </div>
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-rose-500/5 border border-rose-500/20">
             <div>
               <h3 className="text-sm font-semibold text-rose-400">Delete Account</h3>
@@ -550,7 +598,7 @@ export default function SettingsPage() {
             <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-3">
               Theme Mode
             </label>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {[
                 { id: 'dark', label: 'Dark Navy', icon: Moon, desc: 'Optimized for high contrast' },
                 { id: 'light', label: 'Light Mode', icon: Sun, desc: 'High daylight readability' },
@@ -562,14 +610,17 @@ export default function SettingsPage() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setTheme(item.id)}
+                    onClick={() => {
+                      setTheme(item.id);
+                      updatePreferences({ theme: item.id });
+                    }}
                     className={`flex flex-col items-center sm:items-start p-4 rounded-xl border text-left transition cursor-pointer ${
                       isSelected
-                        ? 'bg-indigo-600/15 border-indigo-500 text-white shadow-md shadow-indigo-600/20'
-                        : 'bg-[#12182b] border-slate-800 hover:border-slate-700 text-slate-400'
+                        ? 'bg-[#EEF2FF] dark:bg-indigo-600/15 border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white shadow-sm dark:shadow-md dark:shadow-indigo-600/20'
+                        : 'bg-[#F8FAFC] dark:bg-[#12182b] border-[#E2E8F0] dark:border-slate-800 hover:border-[#CBD5E1] dark:hover:border-slate-700 text-[#475569] dark:text-slate-400'
                     }`}
                   >
-                    <Icon className={`w-5 h-5 mb-2 ${isSelected ? 'text-indigo-400' : 'text-slate-500'}`} />
+                    <Icon className={`w-5 h-5 mb-2 ${isSelected ? 'text-[#2563EB] dark:text-indigo-400' : 'text-[#64748B] dark:text-slate-500'}`} />
                     <span className="text-xs sm:text-sm font-semibold">{item.label}</span>
                     <span className="text-[10px] text-slate-500 hidden sm:inline mt-0.5">{item.desc}</span>
                   </button>
@@ -595,8 +646,8 @@ export default function SettingsPage() {
                   onClick={() => setAccentColor(acc.id)}
                   className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer transition ${
                     accentColor === acc.id
-                      ? 'bg-[#12182b] border-indigo-500 text-white'
-                      : 'bg-[#12182b]/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                      ? 'bg-[#EEF2FF] dark:bg-[#12182b] border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white'
+                      : 'bg-[#F8FAFC] dark:bg-[#12182b]/60 border-[#E2E8F0] dark:border-slate-800 text-[#475569] dark:text-slate-400 hover:border-[#CBD5E1] dark:hover:border-slate-700'
                   }`}
                 >
                   <span className={`w-3.5 h-3.5 rounded-full ${acc.class} ring-2 ring-offset-2 ring-offset-[#0d1222]`} />
@@ -758,40 +809,21 @@ export default function SettingsPage() {
               Slide Extraction Interval
             </label>
             <div className="relative">
-              <select
+              <input
+                type="number"
+                min="1"
+                max="120"
+                step="1"
                 value={frameInterval}
                 onChange={(e) => setFrameInterval(e.target.value)}
-                className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer"
-              >
-                <option value="15">Every 15 Seconds (High density, more frames)</option>
-                <option value="30">Every 30 Seconds (Recommended balance)</option>
-                <option value="60">Every 60 Seconds (Low memory overhead)</option>
-              </select>
-              <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
+                aria-label="Slide extraction interval in seconds"
+                className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
+              />
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Use any whole-second interval from 1 to 120. Every 5 seconds produces about 240 frames for a 20-minute video.
+              </p>
             </div>
           </div>
-        </div>
-
-        {/* OCR Switch */}
-        <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-400">
-              <Cpu className="w-4 h-4 text-indigo-400" />
-            </div>
-            <div>
-              <h4 className="text-xs sm:text-sm font-semibold text-slate-200">Vision AI Optical Character Recognition (OCR)</h4>
-              <p className="text-[11px] text-slate-500">Automatically transcribe text & code written on instructor slides</p>
-            </div>
-          </div>
-          <label className="relative inline-flex items-center cursor-pointer">
-            <input 
-              type="checkbox" 
-              checked={ocrPreference} 
-              onChange={(e) => setOcrPreference(e.target.checked)}
-              className="sr-only peer" 
-            />
-            <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
-          </label>
         </div>
       </section>
 
@@ -889,14 +921,6 @@ export default function SettingsPage() {
               setter: setShowExtractedFrames
             },
             {
-              id: 'vis-ocr',
-              label: 'Show OCR Text',
-              desc: 'Display recognized text from lecture slides and whiteboard frames',
-              icon: Cpu,
-              checked: showOcrText,
-              setter: setShowOcrText
-            },
-            {
               id: 'vis-processing',
               label: 'Show Processing Details',
               desc: 'Display video status badges, duration, transcript availability, and frame count',
@@ -985,7 +1009,7 @@ export default function SettingsPage() {
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 text-xs text-slate-400 leading-relaxed">
             <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
             <span>
-              All video chunks, visual slide descriptions, and student queries are stored locally in your private SQLite database (`backend/data/app.db`). Cloud AI models never train on your uploaded educational materials.
+              All video chunks, visual slide descriptions, and student queries are stored securely in your private PostgreSQL database on Supabase. Cloud AI models never train on your uploaded educational materials.
             </span>
           </div>
         </div>

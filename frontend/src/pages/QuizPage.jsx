@@ -12,7 +12,13 @@ import {
   CheckCircle2,
   AlertCircle
 } from 'lucide-react';
-import { fetchVideos, fetchVideoQuizzes, generateQuizzes, submitQuizAnswers } from '../services/api';
+import {
+  fetchVideos,
+  fetchVideoQuizzes,
+  generateQuizzes,
+  submitQuizAnswers,
+  subscribeToDataChanges
+} from '../services/api';
 
 export default function QuizPage({ onSelectTab }) {
   const [videos, setVideos] = useState([]);
@@ -29,41 +35,57 @@ export default function QuizPage({ onSelectTab }) {
 
   // Load videos
   useEffect(() => {
-    async function init() {
+    let cancelled = false;
+    const loadVideos = async () => {
       try {
-        const list = await fetchVideos();
-        setVideos(list || []);
-        if (list && list.length > 0) {
-          const completed = list.find((v) => v.status === 'Completed');
-          setSelectedVideoId(completed ? completed.id : list[0].id);
-        }
+        const result = await fetchVideos();
+        if (cancelled) return;
+        const list = Array.isArray(result) ? result : [];
+        setVideos(list);
+        setSelectedVideoId((current) =>
+          list.find((video) => Number(video.id) === Number(current))?.id ||
+          list.find((video) => video.status === 'Completed')?.id ||
+          list[0]?.id ||
+          null
+        );
       } catch (err) {
-        setError('Failed to load videos');
+        if (!cancelled) setError('Failed to load videos');
       } finally {
-        setLoadingVideos(false);
+        if (!cancelled) setLoadingVideos(false);
       }
-    }
-    init();
+    };
+    loadVideos();
+    const unsubscribe = subscribeToDataChanges('videos', loadVideos);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   // Load quizzes when selected video changes
   useEffect(() => {
     if (!selectedVideoId) return;
-    async function load() {
+    let cancelled = false;
+    const load = async () => {
       setLoadingQuizzes(true);
       setError(null);
       setSubmissionResult(null);
       setSelectedAnswers({});
       try {
         const data = await fetchVideoQuizzes(selectedVideoId);
-        setQuizzes(data || []);
+        if (!cancelled) setQuizzes(data || []);
       } catch (err) {
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoadingQuizzes(false);
+        if (!cancelled) setLoadingQuizzes(false);
       }
-    }
+    };
     load();
+    const unsubscribe = subscribeToDataChanges('quizzes', load);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [selectedVideoId]);
 
   const handleGenerate = async () => {
@@ -119,9 +141,9 @@ export default function QuizPage({ onSelectTab }) {
   const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
 
   return (
-    <div ref={topRef} className="p-4 md:p-6 max-w-[1200px] mx-auto space-y-6">
+    <div ref={topRef} className="p-3.5 sm:p-4 md:p-6 max-w-[1200px] mx-auto space-y-5 md:space-y-6">
       {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-5 shadow-lg">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#121827] border border-slate-800/80 rounded-2xl p-4 sm:p-5 shadow-lg">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -402,7 +424,7 @@ export default function QuizPage({ onSelectTab }) {
                         type="button"
                         onClick={() => handleSelectOption(quiz.id, optId)}
                         disabled={Boolean(submissionResult)}
-                        className={`text-left p-3 rounded-xl border flex items-center justify-between transition-all ${optCardClass}`}
+                        className={`text-left p-3.5 rounded-xl border flex items-center justify-between gap-2 transition-all min-h-[48px] cursor-pointer ${optCardClass}`}
                       >
                         <div className="flex items-center gap-3">
                           <span

@@ -12,7 +12,12 @@ import {
   HelpCircle,
   Award
 } from 'lucide-react';
-import { fetchVideoQuizzes, generateQuizzes, submitQuizAnswers } from '../../services/api';
+import {
+  fetchVideoQuizzes,
+  generateQuizzes,
+  submitQuizAnswers,
+  subscribeToDataChanges
+} from '../../services/api';
 
 export default function QuizCard({ videoId, onViewAll }) {
   const [quizzes, setQuizzes] = useState([]);
@@ -29,7 +34,7 @@ export default function QuizCard({ videoId, onViewAll }) {
     if (!videoId) return;
     let cancelled = false;
 
-    async function load() {
+    const load = async () => {
       setLoading(true);
       setError(null);
       setSubmissionResult(null);
@@ -43,11 +48,12 @@ export default function QuizCard({ videoId, onViewAll }) {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }
-
+    };
     load();
+    const unsubscribe = subscribeToDataChanges('quizzes', load);
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [videoId]);
 
@@ -119,17 +125,17 @@ export default function QuizCard({ videoId, onViewAll }) {
   const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-4 shadow-lg flex flex-col justify-between h-full min-h-[280px]">
+    <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-4 shadow-sm dark:shadow-lg flex flex-col justify-between h-full min-h-[280px]">
       {/* Header */}
       <div>
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
+        <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] dark:border-slate-800/80">
           <div className="flex items-center gap-2">
-            <div className="text-amber-400">
+            <div className="text-[#D97706] dark:text-amber-400">
               <Trophy className="w-4 h-4" />
             </div>
-            <h3 className="font-semibold text-white text-sm tracking-wide">Quiz Generator</h3>
+            <h3 className="font-semibold text-[#172033] dark:text-white text-sm tracking-wide">Quiz Generator</h3>
             {quizzes.length > 0 && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-mono">
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#FFFBEB] dark:bg-amber-500/20 text-[#B45309] dark:text-amber-400 font-mono">
                 {quizzes.length} MCQs
               </span>
             )}
@@ -142,7 +148,7 @@ export default function QuizCard({ videoId, onViewAll }) {
                 onClick={handleGenerate}
                 disabled={generating}
                 title="Generate fresh questions"
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                className="p-1 rounded-lg hover:bg-[#F1F5F9] dark:hover:bg-slate-800 text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white transition"
               >
                 {generating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -155,7 +161,7 @@ export default function QuizCard({ videoId, onViewAll }) {
             <button
               type="button"
               onClick={onViewAll}
-              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 transition cursor-pointer"
+              className="text-xs font-semibold text-[#2563EB] dark:text-indigo-400 hover:text-blue-700 dark:hover:text-indigo-300 inline-flex items-center gap-1 transition cursor-pointer"
             >
               <span>Start Quiz</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -304,7 +310,7 @@ export default function QuizCard({ videoId, onViewAll }) {
             )}
 
             {/* Question Text */}
-            <p className="text-xs font-semibold text-slate-100 mb-2 leading-relaxed">
+            <p className="text-xs font-semibold text-[#172033] dark:text-slate-100 mb-2 leading-relaxed">
               {currentQ.question}
             </p>
 
@@ -315,28 +321,28 @@ export default function QuizCard({ videoId, onViewAll }) {
                 const isSelected = selectedAnswers[currentQ.id] === optId;
 
                 // Color coding post-submission
-                let optionStyle = 'bg-[#151c30] hover:bg-[#19223b] border-slate-800/80 text-slate-300';
-                let badgeStyle = 'bg-slate-800 text-slate-400';
+                let optionStyle = 'bg-[#F8FAFC] dark:bg-[#151c30] hover:bg-[#F1F5F9] dark:hover:bg-[#19223b] border-[#E2E8F0] dark:border-slate-800/80 text-[#172033] dark:text-slate-300';
+                let badgeStyle = 'bg-[#E2E8F0] dark:bg-slate-800 text-[#475569] dark:text-slate-400';
                 let iconEl = null;
 
                 if (submissionResult) {
                   const isCorrectAnswer = (optId === currentQ.correct_answer?.trim()?.toUpperCase());
                   if (isCorrectAnswer) {
-                    optionStyle = 'bg-emerald-950/40 border-emerald-500/80 text-emerald-200 font-semibold';
-                    badgeStyle = 'bg-emerald-600 text-white';
-                    iconEl = <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+                    optionStyle = 'bg-[#ECFDF5] dark:bg-emerald-950/40 border-[#10B981] dark:border-emerald-500/80 text-[#065F46] dark:text-emerald-200 font-semibold';
+                    badgeStyle = 'bg-[#059669] dark:bg-emerald-600 text-white';
+                    iconEl = <Check className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400 shrink-0" />;
                   } else if (isSelected && !isCorrectAnswer) {
-                    optionStyle = 'bg-red-950/40 border-red-500/80 text-red-200 font-medium';
-                    badgeStyle = 'bg-red-600 text-white';
-                    iconEl = <X className="w-3.5 h-3.5 text-red-400 shrink-0" />;
+                    optionStyle = 'bg-[#FEF2F2] dark:bg-red-950/40 border-[#EF4444] dark:border-red-500/80 text-[#991B1B] dark:text-red-200 font-medium';
+                    badgeStyle = 'bg-[#DC2626] dark:bg-red-600 text-white';
+                    iconEl = <X className="w-3.5 h-3.5 text-[#DC2626] dark:text-red-400 shrink-0" />;
                   } else {
-                    optionStyle = 'bg-[#151c30]/40 border-slate-800/40 text-slate-500';
-                    badgeStyle = 'bg-slate-800/50 text-slate-500';
+                    optionStyle = 'bg-[#F8FAFC]/60 dark:bg-[#151c30]/40 border-[#E2E8F0] dark:border-slate-800/40 text-[#94A3B8] dark:text-slate-500';
+                    badgeStyle = 'bg-[#E2E8F0]/60 dark:bg-slate-800/50 text-[#94A3B8] dark:text-slate-500';
                   }
                 } else if (isSelected) {
-                  optionStyle = 'bg-[#1e274a] border-indigo-500/80 text-white font-medium shadow-sm';
-                  badgeStyle = 'bg-indigo-600 text-white';
-                  iconEl = <Check className="w-3.5 h-3.5 text-indigo-400 shrink-0" />;
+                  optionStyle = 'bg-[#EEF2FF] dark:bg-[#1e274a] border-[#2563EB] dark:border-indigo-500/80 text-[#3730A3] dark:text-white font-medium shadow-sm';
+                  badgeStyle = 'bg-[#2563EB] dark:bg-indigo-600 text-white';
+                  iconEl = <Check className="w-3.5 h-3.5 text-[#2563EB] dark:text-indigo-400 shrink-0" />;
                 }
 
                 return (

@@ -14,11 +14,22 @@ import {
   Trash2,
   CheckCircle2,
   Eye,
-  EyeOff
+  EyeOff,
+  Sparkles,
+  FileText,
+  Trophy
 } from 'lucide-react';
-import LectureFrameMock from './LectureFrameMock';
 import VisualFramesGallery from './VisualFramesGallery';
-import { fetchVideos, fetchVideoDetail, fetchVideoStatus, retryVideoProcessing, getVideoStreamUrl, deleteVideo, fetchUserPreferences, saveUserPreferences } from '../../services/api';
+import { usePreferences } from '../../contexts/PreferencesContext';
+import {
+  fetchVideos,
+  fetchVideoDetail,
+  fetchVideoStatus,
+  retryVideoProcessing,
+  getVideoStreamUrl,
+  deleteVideo,
+  subscribeToDataChanges
+} from '../../services/api';
 
 function getYouTubeEmbedUrl(url, seekSeconds = null) {
   if (!url) return null;
@@ -42,28 +53,32 @@ function formatDuration(seconds) {
   return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 }
 
-function parseUtcMs(ts) {
-  if (!ts) return Date.now();
-  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(ts);
-  const ms = new Date(hasTz ? ts : `${ts}Z`).getTime();
-  return isNaN(ms) ? Date.now() : ms;
+function getNormalizedVideoStatus(video) {
+  return String(video?.status || '').trim().toLowerCase();
+}
+
+function isVideoProcessing(video) {
+  return ['processing', 'uploaded', 'queued'].includes(getNormalizedVideoStatus(video));
 }
 
 function StatusBadge({ status }) {
+  const label = String(status || 'Uploaded').toLowerCase();
+  const displayStatus = `${label.charAt(0).toUpperCase()}${label.slice(1)}`;
   const styles = {
-    Completed: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30',
-    Processing: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
-    Uploaded: 'bg-amber-500/20 text-amber-400 border-amber-500/30',
-    Failed: 'bg-red-500/20 text-red-400 border-red-500/30'
+    Ready: 'bg-[#DCFCE7] text-[#166534] border-[#BBF7D0] dark:bg-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30',
+    Completed: 'bg-[#DCFCE7] text-[#166534] border-[#BBF7D0] dark:bg-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30',
+    Processing: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE] dark:bg-blue-500/20 dark:text-blue-400 dark:border-blue-500/30',
+    Uploaded: 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A] dark:bg-amber-500/20 dark:text-amber-400 dark:border-amber-500/30',
+    Failed: 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] dark:bg-red-500/20 dark:text-red-400 dark:border-red-500/30'
   };
   return (
-    <span className={`text-[10px] px-2 py-0.5 rounded-full border ${styles[status] || styles.Uploaded}`}>
-      {status}
+    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${styles[displayStatus] || styles.Uploaded}`}>
+      {displayStatus}
     </span>
   );
 }
 
-export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSelect, onVideoDeleted, externalVideoId = null }) {
+export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSelect, onVideoDeleted, onNavigate, externalVideoId = null }) {
   const [activeTab, setActiveTab] = useState('transcript');
   const [selectedTimestamp, setSelectedTimestamp] = useState(null);
   const [videos, setVideos] = useState([]);
@@ -71,6 +86,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
   const [videoDetail, setVideoDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [videoError, setVideoError] = useState(false);
+  const [videoRetryKey, setVideoRetryKey] = useState(0);
   const [currentPlaybackTime, setCurrentPlaybackTime] = useState(0);
   const [youtubeSeekTime, setYoutubeSeekTime] = useState(null);
   const [transcriptSearch, setTranscriptSearch] = useState('');
@@ -79,61 +95,65 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
   const [deleteSuccess, setDeleteSuccess] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [lastSavedTime, setLastSavedTime] = useState(0);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [processingDuration, setProcessingDuration] = useState(null);
-  const [jobStage, setJobStage] = useState('');
-  const [isStuck, setIsStuck] = useState(false);
-  const [statusError, setStatusError] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [visibility, setVisibility] = useState({
-    showTranscript: true,
-    showExtractedFrames: true,
-    showOcrText: true,
-    showProcessingDetails: true
-  });
-
-  // Load user visibility preferences on mount
-  useEffect(() => {
-    fetchUserPreferences()
-      .then((pref) => {
-        if (pref && typeof pref === 'object') {
-          setVisibility({
-            showTranscript: pref.showTranscript !== undefined ? pref.showTranscript : true,
-            showExtractedFrames: pref.showExtractedFrames !== undefined ? pref.showExtractedFrames : true,
-            showOcrText: pref.showOcrText !== undefined ? pref.showOcrText : true,
-            showProcessingDetails: pref.showProcessingDetails !== undefined ? pref.showProcessingDetails : true
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const { preferences: visibility, updatePreferences } = usePreferences();
 
   const toggleVisibility = async (key) => {
-    const next = { ...visibility, [key]: !visibility[key] };
-    setVisibility(next);
     try {
-      const current = await fetchUserPreferences().catch(() => ({}));
-      await saveUserPreferences({ ...(current || {}), ...next });
+      await updatePreferences({ [key]: !visibility[key] });
     } catch {}
   };
 
   const videoPlayerRef = useRef(null);
+  const pendingSeekRef = useRef(null);
+  const pendingSeekVideoIdRef = useRef(null);
+  const videoTranscriptCountRef = useRef(0);
+  const videoFrameCountRef = useRef(0);
+  const onVideoSelectRef = useRef(onVideoSelect);
+
+  useEffect(() => {
+    onVideoSelectRef.current = onVideoSelect;
+  }, [onVideoSelect]);
+
+  useEffect(() => {
+    videoTranscriptCountRef.current = Array.isArray(videoDetail?.transcripts)
+      ? videoDetail.transcripts.length
+      : 0;
+    videoFrameCountRef.current = Array.isArray(videoDetail?.frames)
+      ? videoDetail.frames.length
+      : 0;
+  }, [videoDetail]);
 
   // Load video list
   useEffect(() => {
-    async function load() {
+    let cancelled = false;
+    let requestId = 0;
+    const load = async () => {
+      const currentRequestId = ++requestId;
       try {
-        const list = await fetchVideos();
+        const result = await fetchVideos();
+        if (cancelled || currentRequestId !== requestId) return;
+        const list = Array.isArray(result) ? result : [];
         setVideos(list);
-        const completed = list.find((v) => v.status === 'Completed');
-        setSelectedVideo(completed || list[0] || null);
+        setSelectedVideo((current) =>
+          list.find((video) => Number(video.id) === Number(current?.id)) ||
+          list.find((video) => video.status === 'Completed') ||
+          list[0] ||
+          null
+        );
       } catch (err) {
-        console.error('Failed to load videos:', err);
+        if (!cancelled) console.error('Failed to load videos:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled && currentRequestId === requestId) setLoading(false);
       }
-    }
+    };
     load();
+    const unsubscribe = subscribeToDataChanges('videos', load);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   // Sync external video selection from TopNav search/notifications
@@ -167,103 +187,197 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
         const detail = await fetchVideoDetail(selectedVideo.id);
         if (!cancelled) setVideoDetail(detail);
       } catch (err) {
-        console.error('Failed to load video detail:', err);
+        if (err?.status !== 404) console.error('Failed to load video detail:', err);
       }
     }
     loadDetail();
 
-    // Poll if processing
-    let interval = null;
-    if (selectedVideo.status === 'Processing' || selectedVideo.status === 'Uploaded') {
-      interval = setInterval(async () => {
-        try {
-          const list = await fetchVideos();
-          const updated = list.find((v) => v.id === selectedVideo.id);
-          if (updated && updated.status !== selectedVideo.status) {
-            setSelectedVideo(updated);
-            setVideos(list);
-            const detail = await fetchVideoDetail(selectedVideo.id);
-            if (!cancelled) setVideoDetail(detail);
-          }
-        } catch {}
-      }, 3000);
-    }
-
     return () => {
       cancelled = true;
-      if (interval) clearInterval(interval);
     };
   }, [selectedVideo?.id, selectedVideo?.status]);
 
-  // Track real elapsed time from backend processing_started_at & poll backend status
+  // Poll processing progress and refresh newly extracted frames.
   useEffect(() => {
     if (!selectedVideo) {
-      setElapsedSeconds(0);
       setProcessingDuration(null);
-      setIsStuck(false);
-      setStatusError(false);
-      setJobStage('');
       return;
     }
 
-    if (selectedVideo.status !== 'Processing' && selectedVideo.status !== 'Uploaded') {
-      setIsStuck(false);
-      setStatusError(false);
-      setJobStage('');
+    let cancelled = false;
+    let missingVideoHandled = false;
+    const handleMissingVideo = async () => {
+      if (cancelled || missingVideoHandled) return;
+      missingVideoHandled = true;
+      try {
+        const latestVideos = await fetchVideos();
+        if (cancelled) return;
+        const remainingVideos = (Array.isArray(latestVideos) ? latestVideos : []).filter(
+          (video) => Number(video.id) !== Number(selectedVideo.id)
+        );
+        const replacement =
+          remainingVideos.find((video) => video.status === 'Completed') ||
+          remainingVideos[0] ||
+          null;
+        setVideos(remainingVideos);
+        setVideoDetail(null);
+        setSelectedVideo(replacement);
+        if (!replacement) onVideoSelectRef.current?.(null);
+      } catch (refreshError) {
+        if (!cancelled) {
+          console.error('Failed to refresh videos after a missing status response:', refreshError);
+          setVideos((current) =>
+            current.filter((video) => Number(video.id) !== Number(selectedVideo.id))
+          );
+          setVideoDetail(null);
+          setSelectedVideo(null);
+          onVideoSelectRef.current?.(null);
+        }
+      }
+    };
+
+    const transcriptStatus = String(selectedVideo.transcript_status || 'ready').toLowerCase();
+    const framesStatus = String(selectedVideo.frames_status || 'ready').toLowerCase();
+    const resourceWorkPending =
+      ['pending', 'processing'].includes(transcriptStatus) ||
+      ['pending', 'processing'].includes(framesStatus);
+    if (!isVideoProcessing(selectedVideo) && !resourceWorkPending) {
       fetchVideoStatus(selectedVideo.id)
         .then((st) => {
+          if (cancelled) return;
           if (typeof st.elapsed_seconds === 'number' && st.elapsed_seconds > 0) {
             setProcessingDuration(st.elapsed_seconds);
-            setElapsedSeconds(st.elapsed_seconds);
           } else {
             setProcessingDuration(null);
-            setElapsedSeconds(0);
           }
         })
-        .catch(() => {});
-      return;
+        .catch((statusError) => {
+          if (statusError?.status === 404) return handleMissingVideo();
+          if (!cancelled) console.error('Failed to fetch video status:', statusError);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
     setProcessingDuration(null);
-    let startedMs = parseUtcMs(selectedVideo.created_at);
-    const updateTick = () => {
-      if (selectedVideo.status === 'Processing') {
-        setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedMs) / 1000)));
-      }
-    };
-    const tickTimer = setInterval(updateTick, 1000);
 
+    let refreshingFrameDetails = false;
+    let statusPollErrorLogged = false;
     const pollStatus = async () => {
       try {
         const st = await fetchVideoStatus(selectedVideo.id);
-        setStatusError(false);
-        if (st.processing_started_at) {
-          startedMs = parseUtcMs(st.processing_started_at);
+        if (cancelled) return;
+        statusPollErrorLogged = false;
+        const apiVideoStatus = String(st.video_status || st.status || '').toLowerCase();
+        const nextVideoStatus =
+          apiVideoStatus === 'ready' || apiVideoStatus === 'completed'
+            ? 'Completed'
+            : apiVideoStatus === 'failed'
+            ? 'Failed'
+            : apiVideoStatus === 'processing'
+            ? 'Processing'
+            : apiVideoStatus === 'uploaded' || apiVideoStatus === 'queued'
+            ? 'Uploaded'
+            : selectedVideo.status;
+        const nextTranscriptStatus = String(
+          st.transcript_status || selectedVideo.transcript_status || 'pending'
+        ).toLowerCase();
+        const nextFramesStatus = String(
+          st.frames_status || selectedVideo.frames_status || 'pending'
+        ).toLowerCase();
+        const resourceStateChanged =
+          nextVideoStatus !== selectedVideo.status ||
+          nextTranscriptStatus !== transcriptStatus ||
+          nextFramesStatus !== framesStatus;
+        setSelectedVideo((current) =>
+          current && Number(current.id) === Number(selectedVideo.id)
+            ? {
+                ...current,
+                status: nextVideoStatus,
+                transcript_status: nextTranscriptStatus,
+                transcript_error: st.transcript_error || null,
+                frames_status: nextFramesStatus,
+                frames_error: st.frames_error || null,
+                error_message: st.error_message || current.error_message,
+                frame_interval: st.frame_interval || current.frame_interval
+              }
+            : current
+        );
+        setVideos((current) =>
+          current.map((video) =>
+            Number(video.id) === Number(selectedVideo.id)
+              ? {
+                  ...video,
+                  status: nextVideoStatus,
+                  transcript_status: nextTranscriptStatus,
+                  frames_status: nextFramesStatus
+                }
+              : video
+          )
+        );
+        const frameCountChanged =
+          Number(st.frames_extracted || 0) !== videoFrameCountRef.current;
+        const transcriptCountChanged =
+          Number(st.transcripts_extracted || 0) !== videoTranscriptCountRef.current;
+        if (
+          !refreshingFrameDetails &&
+          (resourceStateChanged || transcriptCountChanged || frameCountChanged)
+        ) {
+          refreshingFrameDetails = true;
+          try {
+            const detail = await fetchVideoDetail(selectedVideo.id);
+            if (!cancelled) setVideoDetail(detail);
+          } finally {
+            refreshingFrameDetails = false;
+          }
         }
-        if (typeof st.elapsed_seconds === 'number') setElapsedSeconds(st.elapsed_seconds);
-        if (st.current_stage) setJobStage(st.current_stage);
-        setIsStuck(Boolean(st.is_stuck));
-      } catch {
-        setStatusError(true);
+      } catch (statusError) {
+        if (cancelled) return;
+        if (statusError?.status === 404) {
+          await handleMissingVideo();
+        } else if (!statusPollErrorLogged) {
+          console.error('Video processing status check failed:', statusError);
+          statusPollErrorLogged = true;
+        }
       }
     };
     pollStatus();
-    const pollTimer = setInterval(pollStatus, 1500);
+    const pollTimer = setInterval(pollStatus, 2500);
 
     return () => {
-      clearInterval(tickTimer);
+      cancelled = true;
       clearInterval(pollTimer);
     };
-  }, [selectedVideo?.id, selectedVideo?.status, selectedVideo?.created_at]);
+  }, [
+    selectedVideo?.id,
+    selectedVideo?.status,
+    selectedVideo?.created_at,
+    selectedVideo?.transcript_status,
+    selectedVideo?.frames_status
+  ]);
 
   const handleRetryProcessing = async () => {
     if (!selectedVideo || retrying) return;
     setRetrying(true);
+    setDeleteError('');
     try {
-      await retryVideoProcessing(selectedVideo.id);
-      setSelectedVideo((prev) => (prev ? { ...prev, status: 'Uploaded', error_message: null } : prev));
-      setIsStuck(false);
-      setStatusError(false);
+      const result = await retryVideoProcessing(
+        selectedVideo.id,
+        Number(visibility.frameInterval) || 10
+      );
+      setSelectedVideo((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: result.status === 'Uploaded' ? 'Uploaded' : prev.status,
+              frames_status: result.frames_status || prev.frames_status,
+              frames_error: null,
+              frame_interval: result.frame_interval || prev.frame_interval,
+              error_message: null
+            }
+          : prev
+      );
     } catch (err) {
       setDeleteError(err.message || 'Failed to retry processing.');
     } finally {
@@ -273,15 +387,56 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
 
   // Handle seeking triggered from outside (e.g. AI evidence, study notes)
   useEffect(() => {
-    if (typeof seekTimestamp === 'number') {
-      if (videoPlayerRef.current) {
-        videoPlayerRef.current.currentTime = seekTimestamp;
-        videoPlayerRef.current.play().catch(() => {});
+    const targetSeconds =
+      typeof seekTimestamp === 'number'
+        ? seekTimestamp
+        : seekTimestamp && typeof seekTimestamp.seconds === 'number'
+        ? seekTimestamp.seconds
+        : null;
+    const targetVideoId =
+      seekTimestamp && typeof seekTimestamp === 'object' && seekTimestamp.videoId != null
+        ? Number(seekTimestamp.videoId)
+        : null;
+
+    if (targetSeconds !== null && Number.isFinite(targetSeconds) && targetSeconds >= 0) {
+      setYoutubeSeekTime(targetSeconds);
+      setSelectedTimestamp(formatDuration(targetSeconds));
+      if (
+        targetVideoId !== null &&
+        Number.isFinite(targetVideoId) &&
+        Number(selectedVideo?.id) !== targetVideoId
+      ) {
+        pendingSeekRef.current = targetSeconds;
+        pendingSeekVideoIdRef.current = targetVideoId;
+        return;
       }
-      setYoutubeSeekTime(seekTimestamp);
-      setSelectedTimestamp(formatDuration(seekTimestamp));
+      if (videoPlayerRef.current && videoPlayerRef.current.readyState >= 1) {
+        videoPlayerRef.current.currentTime = targetSeconds;
+        videoPlayerRef.current.play().catch(() => {});
+        pendingSeekRef.current = null;
+        pendingSeekVideoIdRef.current = null;
+      } else {
+        pendingSeekRef.current = targetSeconds;
+        pendingSeekVideoIdRef.current =
+          targetVideoId !== null && Number.isFinite(targetVideoId) ? targetVideoId : null;
+      }
     }
-  }, [seekTimestamp]);
+  }, [seekTimestamp, selectedVideo?.id]);
+
+  const handleVideoLoadedMetadata = () => {
+    if (pendingSeekRef.current !== null && videoPlayerRef.current) {
+      if (
+        pendingSeekVideoIdRef.current !== null &&
+        Number(selectedVideo?.id) !== pendingSeekVideoIdRef.current
+      ) {
+        return;
+      }
+      videoPlayerRef.current.currentTime = pendingSeekRef.current;
+      videoPlayerRef.current.play().catch(() => {});
+      pendingSeekRef.current = null;
+      pendingSeekVideoIdRef.current = null;
+    }
+  };
 
   const handleTimeClick = (timeStr, seconds) => {
     setSelectedTimestamp(timeStr);
@@ -291,7 +446,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
     }
     setYoutubeSeekTime(seconds);
     if (onSeekTimestamp) {
-      onSeekTimestamp(seconds);
+      onSeekTimestamp(seconds, selectedVideo?.id);
     }
   };
 
@@ -309,18 +464,18 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
 
   if (loading) {
     return (
-      <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-10 flex items-center justify-center">
-        <Loader2 className="w-6 h-6 text-slate-400 animate-spin" />
+      <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-10 flex items-center justify-center shadow-sm dark:shadow-lg">
+        <Loader2 className="w-6 h-6 text-[#64748B] dark:text-slate-400 animate-spin" />
       </div>
     );
   }
 
   if (videos.length === 0) {
     return (
-      <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-10 text-center">
-        <Film className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-        <p className="text-sm text-slate-400">No videos uploaded yet.</p>
-        <p className="text-xs text-slate-500 mt-1">Upload a video to get started!</p>
+      <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-10 text-center shadow-sm dark:shadow-lg">
+        <Film className="w-10 h-10 text-[#64748B] dark:text-slate-600 mx-auto mb-3" />
+        <p className="text-sm font-medium text-[#172033] dark:text-slate-400">No videos uploaded yet.</p>
+        <p className="text-xs text-[#64748B] dark:text-slate-500 mt-1">Upload a video to get started!</p>
       </div>
     );
   }
@@ -330,7 +485,26 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
     transcriptSearch ? item.text.toLowerCase().includes(transcriptSearch.toLowerCase()) : true
   );
   const frames = videoDetail?.frames || [];
-  const isReady = selectedVideo?.status === 'Completed';
+  const normalizedStatus = getNormalizedVideoStatus(selectedVideo);
+  const isReady = normalizedStatus === 'completed';
+  const isFailed = normalizedStatus === 'failed';
+  const isProcessing = isVideoProcessing(selectedVideo);
+  const transcriptStatus = String(selectedVideo?.transcript_status || 'ready').toLowerCase();
+  const framesStatus = String(selectedVideo?.frames_status || 'ready').toLowerCase();
+  const transcriptCountLabel =
+    rawTranscripts.length === 0 && ['pending', 'processing'].includes(transcriptStatus)
+      ? 'Processing…'
+      : rawTranscripts.length === 0 && transcriptStatus === 'failed'
+      ? 'Unavailable'
+      : rawTranscripts.length;
+  const frameCountLabel =
+    frames.length === 0 && ['pending', 'processing'].includes(framesStatus)
+      ? 'Processing…'
+      : frames.length === 0 && framesStatus === 'failed'
+      ? 'Unavailable'
+      : frames.length;
+  const isYouTubeVideo =
+    selectedVideo?.mime_type === 'video/youtube' || Boolean(selectedVideo?.source_url);
 
   const handleConfirmDelete = async () => {
     if (!videoToDelete || isDeleting) return;
@@ -363,15 +537,15 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
   };
 
   return (
-    <div className="bg-[#121827] border border-slate-800/80 rounded-2xl overflow-hidden shadow-lg flex flex-col">
+    <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl overflow-hidden shadow-sm dark:shadow-lg flex flex-col">
       {/* Video Information Header */}
-      <div className="px-4 py-3 border-b border-slate-800/80 space-y-2">
+      <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-slate-800/80 space-y-2">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="text-purple-400 shrink-0">
+            <div className="text-[#7C3AED] dark:text-purple-400 shrink-0">
               <Clapperboard className="w-4 h-4" />
             </div>
-            <h2 className="text-sm font-semibold text-white tracking-wide truncate">
+            <h2 className="text-sm font-semibold text-[#172033] dark:text-white tracking-wide truncate">
               {selectedVideo?.title || 'Select a Video'}
             </h2>
           </div>
@@ -382,7 +556,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                 type="button"
                 onClick={() => handleTimeClick(formatDuration(lastSavedTime), lastSavedTime)}
                 title={`Resume from ${formatDuration(lastSavedTime)}`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-300 hover:text-white bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[#3730A3] dark:text-indigo-300 hover:text-[#1E1B4B] dark:hover:text-white bg-[#EEF2FF] dark:bg-indigo-500/15 hover:bg-[#E0E7FF] dark:hover:bg-indigo-500/25 border border-[#C7D2FE] dark:border-indigo-500/30 transition cursor-pointer"
               >
                 <Play className="w-3 h-3 fill-current" />
                 <span>Continue ({formatDuration(lastSavedTime)})</span>
@@ -396,7 +570,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                   setVideoToDelete(selectedVideo);
                 }}
                 title="Delete this video"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-red-400 hover:text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[#B91C1C] dark:text-red-400 hover:text-[#991B1B] dark:hover:text-red-300 bg-[#FEF2F2] dark:bg-red-500/10 hover:bg-[#FEE2E2] dark:hover:bg-red-500/20 border border-[#FECACA] dark:border-red-500/20 transition cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Delete</span>
@@ -404,120 +578,58 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
             )}
           </div>
         </div>
-
-        {/* Metadata & Status Row */}
-        {visibility.showProcessingDetails && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-          <StatusBadge status={selectedVideo?.status || 'Uploaded'} />
-
-          {typeof selectedVideo?.duration === 'number' && selectedVideo.duration > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/70 border border-slate-700/60 text-slate-300 font-mono">
-              <Clock className="w-3 h-3 text-slate-400" />
-              {formatDuration(selectedVideo.duration)}
-            </span>
-          )}
-
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
-              rawTranscripts.length > 0
-                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                : 'bg-slate-800/70 border-slate-700/60 text-slate-400'
-            }`}
-          >
-            {rawTranscripts.length > 0 ? 'Transcript available' : 'Transcript unavailable'}
-          </span>
-
-          {frames.length > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/10 border border-purple-500/25 text-purple-300 font-mono">
-              <Film className="w-3 h-3 text-purple-400" />
-              {frames.length} frames
-            </span>
-          )}
-
-          {isReady && typeof processingDuration === 'number' && processingDuration > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 font-mono">
-              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              Processing completed ({formatDuration(processingDuration)})
-            </span>
-          )}
-        </div>
-        )}
       </div>
 
       {/* Delete Success / Error Feedback */}
       {deleteSuccess && (
-        <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+        <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-[#ECFDF5] dark:bg-emerald-500/10 border border-[#A7F3D0] dark:border-emerald-500/30 text-[#047857] dark:text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#059669] dark:text-emerald-400" />
           <span>{deleteSuccess}</span>
         </div>
       )}
       {deleteError && (
-        <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+        <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-[#FEF2F2] dark:bg-red-500/10 border border-[#FECACA] dark:border-red-500/30 text-[#B91C1C] dark:text-red-300 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 text-[#DC2626] dark:text-red-400" />
           <span>{deleteError}</span>
+        </div>
+      )}
+      {isFailed && (
+        <div
+          role="alert"
+          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 break-words">
+              Processing failed{selectedVideo?.error_message ? `: ${selectedVideo.error_message}` : '.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetryProcessing}
+            disabled={retrying}
+            className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {retrying ? 'Retrying…' : 'Retry processing'}
+          </button>
         </div>
       )}
 
       {/* Video Player / Placeholder */}
-      <div className="relative aspect-video w-full bg-black overflow-hidden group">
-        {selectedVideo?.status === 'Processing' ? (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-6 text-center">
-            <Loader2 className="w-8 h-8 text-blue-400 animate-spin" />
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-white">Processing video…</p>
-              <p className="text-xs text-slate-400">
-                {jobStage || 'Extracting transcripts, video frames, OCR, and RAG embeddings'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-blue-300 bg-blue-950/50 border border-blue-800/40 px-2.5 py-1 rounded-full">
-                <Clock className="w-3 h-3" />
-                Elapsed: {formatDuration(elapsedSeconds)}
-              </span>
-              {statusError && (
-                <span className="text-[11px] text-amber-300 bg-amber-950/50 border border-amber-700/40 px-2.5 py-1 rounded-full">
-                  Backend unreachable — retrying…
-                </span>
-              )}
-              {isStuck && (
-                <button
-                  type="button"
-                  onClick={handleRetryProcessing}
-                  disabled={retrying}
-                  className="text-[11px] text-amber-200 bg-amber-600/30 hover:bg-amber-600/50 border border-amber-500/40 px-2.5 py-1 rounded-full cursor-pointer"
-                >
-                  {retrying ? 'Retrying…' : 'Taking longer than usual — Retry'}
-                </button>
-              )}
-            </div>
+      <div
+        className={`relative aspect-video w-full bg-black overflow-hidden group ${
+          isProcessing ? 'min-h-[240px] sm:min-h-0' : ''
+        }`}
+      >
+        {isProcessing ? (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-4 text-center">
+            <Loader2
+              className="h-8 w-8 animate-spin text-blue-400"
+              role="status"
+              aria-label="Processing video"
+            />
           </div>
-        ) : selectedVideo?.status === 'Uploaded' ? (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-6 text-center">
-            <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-white">Queued for processing…</p>
-              <p className="text-xs text-slate-400">Waiting for background worker</p>
-            </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-300 bg-amber-950/50 border border-amber-800/40 px-2.5 py-1 rounded-full">
-              <Clock className="w-3 h-3" />
-              Queued: {formatDuration(elapsedSeconds)}
-            </span>
-          </div>
-        ) : selectedVideo?.status === 'Failed' ? (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-6 text-center">
-            <AlertCircle className="w-8 h-8 text-red-400" />
-            <p className="text-sm text-red-300 font-semibold">Processing failed</p>
-            <p className="text-xs text-slate-400 max-w-md">{selectedVideo?.error_message || 'Could not extract transcripts.'}</p>
-            <button
-              type="button"
-              onClick={handleRetryProcessing}
-              disabled={retrying}
-              className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 transition cursor-pointer disabled:opacity-50"
-            >
-              {retrying ? 'Retrying…' : 'Retry Processing'}
-            </button>
-          </div>
-        ) : isReady && (selectedVideo?.mime_type === 'video/youtube' || selectedVideo?.source_url) ? (
+        ) : isYouTubeVideo ? (
           <iframe
             key={`${selectedVideo.id}-${youtubeSeekTime || 0}`}
             src={getYouTubeEmbedUrl(selectedVideo.source_url || selectedVideo.file_path, youtubeSeekTime)}
@@ -526,33 +638,81 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowFullScreen
           />
-        ) : isReady && !videoError ? (
+        ) : selectedVideo && !videoError ? (
           <video
             ref={videoPlayerRef}
-            key={selectedVideo.id}
+            key={`${selectedVideo.id}-${videoRetryKey}`}
             className="w-full h-full object-contain"
             controls
+            onLoadedMetadata={handleVideoLoadedMetadata}
+            onCanPlay={() => setVideoError(false)}
             onTimeUpdate={handleTimeUpdate}
             src={getVideoStreamUrl(selectedVideo.id)}
             onError={() => setVideoError(true)}
           />
         ) : (
-          <LectureFrameMock />
+          <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-6 text-center">
+            <AlertCircle className="h-8 w-8 text-slate-500" />
+            <p className="text-sm font-semibold text-slate-200">Video unavailable</p>
+            <p className="max-w-md text-xs text-slate-400">
+              The transcript and extracted frames are still available below.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setVideoError(false);
+                setVideoRetryKey((key) => key + 1);
+              }}
+              className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+            >
+              Try again
+            </button>
+          </div>
         )}
       </div>
 
+      {/* Quick Learning Actions (AI Assistant, Notes, Quiz) */}
+      {selectedVideo && onNavigate && (
+        <div className="px-4 py-2.5 border-b border-[#E2E8F0] dark:border-slate-800/80 grid grid-cols-3 gap-2 bg-[#F8FAFC] dark:bg-[#0d121f]/60">
+          <button
+            type="button"
+            onClick={() => onNavigate('assistant', selectedVideo.id)}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[#EEF2FF] dark:bg-indigo-600/15 hover:bg-[#E0E7FF] dark:hover:bg-indigo-600/25 border border-[#C7D2FE] dark:border-indigo-500/30 text-[#3730A3] dark:text-indigo-300 text-xs font-semibold transition cursor-pointer min-h-[40px]"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">AI Assistant</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('notes', selectedVideo.id)}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[#ECFDF5] dark:bg-emerald-600/15 hover:bg-[#D1FAE5] dark:hover:bg-emerald-600/25 border border-[#A7F3D0] dark:border-emerald-500/30 text-[#047857] dark:text-emerald-300 text-xs font-semibold transition cursor-pointer min-h-[40px]"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Notes</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('quiz', selectedVideo.id)}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-[#FFFBEB] dark:bg-amber-600/15 hover:bg-[#FEF3C7] dark:hover:bg-amber-600/25 border border-[#FDE68A] dark:border-amber-500/30 text-[#B45309] dark:text-amber-300 text-xs font-semibold transition cursor-pointer min-h-[40px]"
+          >
+            <Trophy className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Quiz</span>
+          </button>
+        </div>
+      )}
+
       {/* Video Selector (if multiple videos) */}
       {videos.length > 1 && (
-        <div className="px-4 py-2 border-b border-slate-800/80 flex gap-2 overflow-x-auto">
+        <div className="px-4 py-2 border-b border-[#E2E8F0] dark:border-slate-800/80 flex gap-2 overflow-x-auto bg-white dark:bg-transparent">
           {videos.map((v) => (
             <button
               key={v.id}
               type="button"
               onClick={() => setSelectedVideo(v)}
-              className={`text-xs px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer ${
+              className={`text-xs px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer font-medium ${
                 selectedVideo?.id === v.id
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-800/60 text-slate-400 hover:text-white hover:bg-slate-700'
+                  ? 'bg-[#2563EB] dark:bg-indigo-600 text-white shadow-sm'
+                  : 'bg-[#F1F5F9] dark:bg-slate-800/60 text-[#475569] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white hover:bg-[#E2E8F0] dark:hover:bg-slate-700'
               }`}
             >
               {v.title}
@@ -562,18 +722,18 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
       )}
 
       {/* Tabs: Transcript / Frames + Quick Visibility Toolbar */}
-      <div className="border-b border-slate-800/80 px-4 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+      <div className="border-b border-[#E2E8F0] dark:border-slate-800/80 px-4 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
         <div className="flex gap-5">
           {visibility.showTranscript && (
             <button
               onClick={() => setActiveTab('transcript')}
               className={`py-3 border-b-2 transition-all cursor-pointer ${
                 activeTab === 'transcript'
-                  ? 'border-indigo-500 text-white'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white'
+                  : 'border-transparent text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-slate-200'
               }`}
             >
-              Transcript ({rawTranscripts.length})
+              Transcript ({transcriptCountLabel})
             </button>
           )}
           {visibility.showExtractedFrames && (
@@ -581,11 +741,11 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
               onClick={() => setActiveTab('frames')}
               className={`py-3 border-b-2 transition-all cursor-pointer ${
                 activeTab === 'frames'
-                  ? 'border-indigo-500 text-white'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white'
+                  : 'border-transparent text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-slate-200'
               }`}
             >
-              Video Frames ({frames.length})
+              Video Frames ({frameCountLabel})
             </button>
           )}
         </div>
@@ -593,8 +753,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
         <div className="flex items-center gap-1.5 py-1.5">
           {[
             { key: 'showTranscript', label: 'Transcript' },
-            { key: 'showExtractedFrames', label: 'Frames' },
-            { key: 'showOcrText', label: 'OCR' }
+            { key: 'showExtractedFrames', label: 'Frames' }
           ].map((item) => {
             const on = visibility[item.key];
             return (
@@ -606,8 +765,8 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                 aria-pressed={on}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-medium border transition cursor-pointer ${
                   on
-                    ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
-                    : 'bg-slate-900 text-slate-500 border-slate-800 hover:text-slate-300'
+                    ? 'bg-[#EEF2FF] dark:bg-indigo-500/15 text-[#3730A3] dark:text-indigo-300 border-[#C7D2FE] dark:border-indigo-500/30'
+                    : 'bg-[#F8FAFC] dark:bg-slate-900 text-[#64748B] dark:text-slate-500 border-[#E2E8F0] dark:border-slate-800 hover:text-[#172033] dark:hover:text-slate-300'
                 }`}
               >
                 {on ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
@@ -620,7 +779,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
 
       {/* Tab Content: Clickable Transcripts or Visual Frames Gallery */}
       {(visibility.showTranscript || visibility.showExtractedFrames) && (
-      <div className="p-4 flex-1 max-h-96 overflow-y-auto space-y-2 scrollbar-thin scrollbar-thumb-slate-800">
+      <div className="p-4 flex-1 max-h-96 overflow-y-auto space-y-2 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-800">
         {(activeTab === 'transcript' && visibility.showTranscript) || !visibility.showExtractedFrames ? (
           filteredTranscripts.length > 0 ? (
             filteredTranscripts.map((item, idx) => {
@@ -636,10 +795,10 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                   onClick={() => handleTimeClick(timeStr, item.start_time)}
                   className={`group flex items-start gap-3 p-2.5 rounded-xl cursor-pointer transition text-xs leading-relaxed ${
                     isPlaying
-                      ? 'bg-indigo-950/50 border border-indigo-500/50 text-white shadow-sm'
+                      ? 'bg-[#EEF2FF] dark:bg-indigo-950/50 border border-[#C7D2FE] dark:border-indigo-500/50 text-[#172033] dark:text-white shadow-sm'
                       : isSelected
-                      ? 'bg-[#1b233a] border border-blue-500/40 text-slate-100'
-                      : 'hover:bg-slate-800/60 text-slate-300'
+                      ? 'bg-[#EFF6FF] dark:bg-[#1b233a] border border-[#BFDBFE] dark:border-blue-500/40 text-[#172033] dark:text-slate-100'
+                      : 'hover:bg-[#F8FAFC] dark:hover:bg-slate-800/60 text-[#475569] dark:text-slate-300'
                   }`}
                 >
                   {/* Clickable Timestamp Button (Requirement 8 & 9) */}
@@ -653,43 +812,51 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                       title={`Click to seek video to ${timeStr}`}
                       className={`font-mono text-[11px] px-2 py-1 rounded-md shrink-0 font-medium flex items-center gap-1.5 transition-all shadow-sm ${
                         isPlaying
-                          ? 'bg-indigo-600 text-white shadow-indigo-600/30'
+                          ? 'bg-[#2563EB] dark:bg-indigo-600 text-white shadow-blue-600/20 dark:shadow-indigo-600/30'
                           : isSelected
-                          ? 'bg-blue-600 text-white shadow-blue-600/30'
-                          : 'bg-blue-950/70 text-blue-400 group-hover:bg-blue-900/60 group-hover:text-blue-300 border border-blue-900/40'
+                          ? 'bg-[#2563EB] dark:bg-blue-600 text-white shadow-blue-600/20 dark:shadow-blue-600/30'
+                          : 'bg-[#EFF6FF] dark:bg-blue-950/70 text-[#1D4ED8] dark:text-blue-400 group-hover:bg-[#DBEAFE] dark:group-hover:bg-blue-900/60 group-hover:text-[#1E40AF] dark:group-hover:text-blue-300 border border-[#BFDBFE] dark:border-blue-900/40'
                       }`}
                     >
-                      <Play className="w-2.5 h-2.5 fill-current opacity-70 group-hover:opacity-100" />
+                      <Play className="w-2.5 h-2.5 fill-current opacity-80 group-hover:opacity-100" />
                       <span>{timeStr}</span>
                     </button>
                     {item.source_type && item.source_type.startsWith('youtube') && (
-                      <span className="text-[9px] font-mono text-slate-500 uppercase px-1">
+                      <span className="text-[9px] font-mono text-[#64748B] dark:text-slate-500 uppercase px-1">
                         {item.source_type === 'youtube_captions' ? 'CC' : 'STT'}
                       </span>
                     )}
                   </div>
 
-                  <p className="flex-1 select-text">{item.text}</p>
+                  <p className="flex-1 select-text text-[#172033] dark:text-slate-200">{item.text}</p>
                 </div>
               );
             })
           ) : (
-            <p className="text-xs text-slate-500 text-center py-6">
+            <p className="text-xs text-[#64748B] dark:text-slate-500 text-center py-6">
               {transcriptSearch
                 ? `No transcripts match "${transcriptSearch}"`
-                : isReady
-                ? 'No transcripts available.'
-                : 'Transcripts will appear automatically after video processing completes.'}
+                : transcriptStatus === 'pending' || transcriptStatus === 'processing'
+                ? 'Transcript processing...'
+                : transcriptStatus === 'failed'
+                ? selectedVideo?.transcript_error || 'Transcript processing failed.'
+                : 'No transcript available.'}
             </p>
           )
         ) : (
           <VisualFramesGallery
             frames={frames}
-            status={selectedVideo?.status || 'Completed'}
-            errorMessage={selectedVideo?.error_message}
+            status={framesStatus}
+            errorMessage={selectedVideo?.frames_error || selectedVideo?.error_message}
+            canReextract={
+              isReady &&
+              !['pending', 'processing'].includes(transcriptStatus)
+            }
             currentPlaybackTime={currentPlaybackTime}
             onSeekTimestamp={(sec) => handleTimeClick(formatDuration(sec), sec)}
-            showOcrText={visibility.showOcrText}
+            onRetry={handleRetryProcessing}
+            retrying={retrying}
+            showOcrText={false}
           />
         )}
       </div>
@@ -697,18 +864,18 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
 
       {/* Delete Confirmation Modal */}
       {videoToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="bg-[#121827] border border-slate-700/80 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 dark:bg-black/70 backdrop-blur-sm p-4">
+          <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-700/80 rounded-2xl max-w-md w-full p-6 shadow-xl dark:shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#FEF2F2] dark:bg-red-500/15 border border-[#FECACA] dark:border-red-500/30 flex items-center justify-center text-[#DC2626] dark:text-red-400 shrink-0">
                 <Trash2 className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-semibold text-white">Delete Video</h3>
-                <p className="text-sm text-slate-300 mt-1">
+                <h3 className="text-base font-semibold text-[#172033] dark:text-white">Delete Video</h3>
+                <p className="text-sm text-[#475569] dark:text-slate-300 mt-1">
                   Are you sure you want to delete this video?
                 </p>
-                <p className="text-xs text-slate-400 mt-1 truncate max-w-xs">
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-1 truncate max-w-xs">
                   {videoToDelete.title}
                 </p>
               </div>
@@ -718,7 +885,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                 type="button"
                 onClick={() => setVideoToDelete(null)}
                 disabled={isDeleting}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[#475569] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] dark:hover:bg-slate-700 border border-[#CBD5E1] dark:border-slate-700 transition cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>

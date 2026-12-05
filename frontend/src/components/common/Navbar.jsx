@@ -1,5 +1,6 @@
 import React from 'react';
 import { Video, Cpu } from 'lucide-react';
+import ThemeToggle from './ThemeToggle';
 
 export default function Navbar({ onNavigateHome, currentVideoTitle }) {
   return (
@@ -26,9 +27,12 @@ export default function Navbar({ onNavigateHome, currentVideoTitle }) {
           </div>
         )}
 
-        <div className="flex items-center gap-2 text-xs text-slate-500">
-          <Cpu className="w-4 h-4 text-emerald-600" />
-          <span>RAM Friendly &lt; 500MB</span>
+        <div className="flex items-center gap-3">
+          <ThemeToggle />
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <Cpu className="w-4 h-4 text-emerald-600" />
+            <span className="hidden sm:inline">RAM Friendly &lt; 500MB</span>
+          </div>
         </div>
       </div>
     </header>

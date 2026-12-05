@@ -15,32 +15,55 @@ import {
   Info
 } from 'lucide-react';
 import { addYouTubeVideo, fetchVideoStatus } from '../services/api';
+import { usePreferences } from '../contexts/PreferencesContext';
 
 const YOUTUBE_URL_REGEX = /^(https?:\/\/)?(www\.)?(youtube\.com\/(watch\?v=|embed\/|v\/|shorts\/)|youtu\.be\/)[a-zA-Z0-9_-]{11}/;
 
+function isActiveProcessingStatus(status) {
+  return ['uploaded', 'queued', 'processing'].includes(String(status || '').toLowerCase());
+}
+
 export default function YouTubePage({ onVideoAdded }) {
+  const { preferences } = usePreferences();
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
-  const [interval, setInterval] = useState(10);
+  const [interval, setFrameInterval] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [processingStatus, setProcessingStatus] = useState(null);
+  const intervalValue = interval ?? String(preferences.frameInterval || '10');
+  const rangeInterval = Math.min(120, Math.max(1, Number(intervalValue) || 1));
+  const statusValue = String(processingStatus?.status || result?.video?.status || '').toLowerCase();
+  const statusLabel = statusValue ? `${statusValue[0].toUpperCase()}${statusValue.slice(1)}` : 'Unknown';
+
+  const updateFrameInterval = (value) => {
+    setFrameInterval(String(value));
+    if (error) setError(null);
+  };
 
   useEffect(() => {
     let timer;
-    if (result?.video?.id && (processingStatus?.status === 'Uploaded' || processingStatus?.status === 'Processing')) {
-      timer = setInterval(async () => {
+    let statusPollErrorLogged = false;
+    if (result?.video?.id && isActiveProcessingStatus(processingStatus?.status)) {
+      timer = window.setInterval(async () => {
         try {
           const statusData = await fetchVideoStatus(result.video.id);
           setProcessingStatus(statusData);
+          statusPollErrorLogged = false;
         } catch (e) {
-          console.error("Status poll failed:", e);
+          if (e?.status === 404) {
+            setProcessingStatus((current) => ({ ...current, status: 'failed' }));
+            setError('This video is no longer available in your library. Refresh the page before trying again.');
+          } else if (!statusPollErrorLogged) {
+            console.error('Status poll failed:', e);
+            statusPollErrorLogged = true;
+          }
         }
       }, 2500);
     }
     return () => {
-      if (timer) clearInterval(timer);
+      if (timer) window.clearInterval(timer);
     };
   }, [result, processingStatus?.status]);
 
@@ -56,6 +79,11 @@ export default function YouTubePage({ onVideoAdded }) {
       setError('Please enter a valid YouTube URL (e.g., https://www.youtube.com/watch?v=...).');
       return;
     }
+    const intervalSeconds = Number(intervalValue);
+    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 120) {
+      setError('Frame extraction interval must be a whole number between 1 and 120 seconds.');
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
@@ -66,7 +94,7 @@ export default function YouTubePage({ onVideoAdded }) {
       const video = await addYouTubeVideo({
         url: url.trim(),
         title: title.trim() || undefined,
-        frame_interval: Number(interval) || 10
+        frame_interval: intervalSeconds
       });
       setResult({
         success: true,
@@ -106,7 +134,7 @@ export default function YouTubePage({ onVideoAdded }) {
       <div className="bg-[#121827] border border-slate-800/80 rounded-2xl p-5 md:p-6 shadow-xl space-y-5">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
+            <label htmlFor="youtube-frame-interval" className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
               <Link2 className="w-3.5 h-3.5 text-indigo-400" />
               YouTube Video URL <span className="text-red-400">*</span>
             </label>
@@ -151,18 +179,65 @@ export default function YouTubePage({ onVideoAdded }) {
                 <Sliders className="w-3.5 h-3.5 text-cyan-400" />
                 Frame Extraction Interval
               </label>
-              <select
-                value={interval}
-                onChange={(e) => setInterval(Number(e.target.value))}
-                className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl px-3.5 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition"
-              >
-                <option value={5}>Every 5 seconds (High detail)</option>
-                <option value={10}>Every 10 seconds (Default / Recommended)</option>
-                <option value={20}>Every 20 seconds (Balanced)</option>
-                <option value={30}>Every 30 seconds (Compact)</option>
-              </select>
-              <p className="text-[11px] text-slate-500 mt-1.5">
-                Controls how frequently visual frames are extracted from the lecture.
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <input
+                    id="youtube-frame-interval"
+                    type="number"
+                    min="1"
+                    max="120"
+                    step="1"
+                    inputMode="numeric"
+                    value={intervalValue}
+                    onChange={(e) => updateFrameInterval(e.target.value)}
+                    aria-label="Frame extraction interval in seconds"
+                    aria-describedby="youtube-frame-interval-help"
+                    className="w-full bg-[#151c30] border border-slate-700/80 text-slate-100 text-xs rounded-xl pl-3.5 pr-14 py-2.5 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition"
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[11px] text-slate-400">
+                    seconds
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="range"
+                    min="1"
+                    max="120"
+                    step="1"
+                    value={rangeInterval}
+                    onChange={(e) => updateFrameInterval(e.target.value)}
+                    aria-label="Adjust frame extraction interval"
+                    aria-valuetext={`Every ${rangeInterval} seconds`}
+                    className="h-1.5 min-w-0 flex-1 cursor-pointer accent-indigo-500"
+                  />
+                  <span className="w-14 shrink-0 text-right font-mono text-[11px] text-slate-300">
+                    {rangeInterval} sec
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 text-[10px] text-slate-500">Quick select</span>
+                  {[5, 10, 30, 60].map((seconds) => {
+                    const isSelected = rangeInterval === seconds;
+                    return (
+                      <button
+                        key={seconds}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => updateFrameInterval(seconds)}
+                        className={`rounded-md border px-2 py-1 text-[10px] transition ${
+                          isSelected
+                            ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-300'
+                            : 'border-slate-700 bg-slate-800/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                        }`}
+                      >
+                        {seconds}s
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <p id="youtube-frame-interval-help" className="text-[11px] text-slate-500 mt-2">
+                Capture one frame every 1-120 seconds. At 5 seconds, a 20-minute video yields about 240 frames.
               </p>
             </div>
           </div>
@@ -208,13 +283,13 @@ export default function YouTubePage({ onVideoAdded }) {
                 <Clock className="w-3.5 h-3.5 text-indigo-400" />
                 <span>Status:</span>
                 <span className={`font-semibold px-2 py-0.5 rounded-full text-[11px] ${
-                  processingStatus?.status === 'Completed'
+                  statusValue === 'completed'
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                    : processingStatus?.status === 'Failed'
+                    : statusValue === 'failed'
                     ? 'bg-red-500/20 text-red-300 border border-red-500/30'
                     : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 animate-pulse'
                 }`}>
-                  {processingStatus?.status || result.video.status}
+                  {statusLabel}
                 </span>
               </div>
 
@@ -223,14 +298,6 @@ export default function YouTubePage({ onVideoAdded }) {
                 <span>Frames extracted:</span>
                 <span className="font-semibold text-white">
                   {processingStatus?.frames_extracted ?? 0}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 text-slate-300">
-                <FileText className="w-3.5 h-3.5 text-amber-400" />
-                <span>OCR Text Frames:</span>
-                <span className="font-semibold text-white">
-                  {processingStatus?.ocr_frames_detected ?? 0}
                 </span>
               </div>
             </div>

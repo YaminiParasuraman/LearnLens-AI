@@ -1,8 +1,9 @@
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Callable
 
 try:
     import imageio_ffmpeg
@@ -85,80 +86,96 @@ def extract_audio(video_path: Path, output_audio_path: Path) -> bool:
     return result.returncode == 0 and output_audio_path.exists() and output_audio_path.stat().st_size > 0
 
 
-def _compute_tiny_thumb(image_path: Path):
-    """Return a tiny 16x16 grayscale vector for lightweight near-duplicate detection (256 bytes)."""
-    try:
-        from PIL import Image
-        with Image.open(image_path) as img:
-            thumb = img.convert("L").resize((16, 16))
-            return list(thumb.getdata())
-    except Exception:
-        return None
-
-
-def _frame_similarity(v1: List[int], v2: List[int]) -> float:
-    """Normalized L1 similarity in [0.0, 1.0] between two 16x16 grayscale thumbnails."""
-    if not v1 or not v2 or len(v1) != len(v2):
-        return 0.0
-    diff = sum(abs(a - b) for a, b in zip(v1, v2))
-    return 1.0 - (diff / (len(v1) * 255.0))
-
-
 def extract_frames(
     video_path: Path,
     output_dir: Path,
     interval_seconds: Optional[int] = None,
     max_width: Optional[int] = None,
-    dedup_threshold: Optional[float] = None,
+    duration_seconds: Optional[float] = None,
+    progress_callback: Optional[Callable[[float], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Extracts one video frame every `interval_seconds` (default: 15s from settings).
-    Resizes each frame to `max_width` (default: 640px) while preserving aspect ratio.
-    Performs lightweight near-duplicate detection so static slides aren't duplicated,
-    while preserving the exact timestamp of every kept frame.
+    Extracts one frame at every requested interval, starting at timestamp zero.
+    Resizes each frame to `max_width` (default: 960px) while preserving aspect ratio.
     """
     from app.core.config import settings
     interval_seconds = max(1, interval_seconds if interval_seconds is not None else settings.FRAME_INTERVAL_SECONDS)
     max_width = max_width if max_width is not None else settings.FRAME_MAX_WIDTH
-    dedup_threshold = dedup_threshold if dedup_threshold is not None else settings.FRAME_DEDUP_THRESHOLD
 
     ffmpeg_bin = get_ffmpeg_binary()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Frame extraction pattern
+    for existing_frame in output_dir.glob("frame_*.jpg"):
+        existing_frame.unlink()
+
     frame_pattern = output_dir / "frame_%04d.jpg"
-    
-    # Filter: fps=1/interval_seconds, scale to min(max_width, input_width) keeping aspect ratio and even height
     vf_filter = f"fps=1/{interval_seconds},scale='min({max_width},iw)':-2"
 
     cmd = [
         ffmpeg_bin,
         "-y",
+        *(["-progress", "pipe:1", "-nostats"] if progress_callback else []),
         "-i", str(video_path),
         "-vf", vf_filter,
-        "-q:v", "4",            # balanced quality & compact JPEG size
+        "-q:v", "3",            # clear JPEG frames at a practical file size
         str(frame_pattern)
     ]
+    if progress_callback:
+        duration = duration_seconds or get_video_duration(video_path)
+        stderr_output = []
+        with subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        ) as process:
+            stderr_reader = threading.Thread(
+                target=lambda: stderr_output.append(process.stderr.read()),
+                daemon=True,
+            )
+            stderr_reader.start()
+            try:
+                for line in process.stdout:
+                    key, separator, value = line.strip().partition("=")
+                    if not separator:
+                        continue
+                    if key == "out_time_us" and duration and duration > 0:
+                        try:
+                            elapsed_seconds = int(value) / 1_000_000
+                        except ValueError:
+                            continue
+                        progress_callback(max(0.0, min(1.0, elapsed_seconds / duration)))
+                    elif key == "progress" and value == "end":
+                        progress_callback(1.0)
+                return_code = process.wait()
+            except Exception:
+                process.kill()
+                process.wait()
+                raise
+            finally:
+                stderr_reader.join()
+        if return_code != 0:
+            raise RuntimeError(f"FFmpeg frame extraction failed: {''.join(stderr_output)[-1000:]}")
+    else:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            details = result.stderr.decode("utf-8", errors="replace")[-1000:]
+            raise RuntimeError(f"FFmpeg frame extraction failed: {details}")
 
-    subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    
-    frames_metadata = []
-    prev_thumb = None
-    kept_idx = 0
-    # Collect generated frames in sorted order
     extracted_files = sorted(output_dir.glob("frame_*.jpg"))
-    for idx, frame_file in enumerate(extracted_files):
-        timestamp = float(idx * interval_seconds)
-        curr_thumb = _compute_tiny_thumb(frame_file)
-        if prev_thumb is not None and curr_thumb is not None:
-            if _frame_similarity(prev_thumb, curr_thumb) >= dedup_threshold:
-                frame_file.unlink(missing_ok=True)
-                continue
+    if not extracted_files:
+        raise RuntimeError("FFmpeg completed without extracting any video frames.")
 
-        prev_thumb = curr_thumb
-        kept_idx += 1
+    frames_metadata = []
+    for idx, frame_file in enumerate(extracted_files):
+        if frame_file.stat().st_size == 0:
+            raise RuntimeError(f"FFmpeg created an empty frame image: {frame_file.name}")
+        timestamp = float(idx * interval_seconds)
         frames_metadata.append({
-            "frame_index": kept_idx,
+            "frame_index": idx + 1,
             "timestamp": timestamp,
             "timestamp_formatted": format_seconds(timestamp),
             "filename": frame_file.name,

@@ -2,19 +2,31 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 
+db_url = settings.sqlalchemy_database_url
+is_sqlite = db_url.startswith("sqlite")
+
 # SQLite connection configuration for multi-threaded FastAPI access
 connect_args = {
     "check_same_thread": False,
     "timeout": 30.0  # Wait up to 30s instead of failing with 'database is locked' immediately
-} if settings.DATABASE_URL.startswith("sqlite") else {}
+} if is_sqlite else {}
 
-engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args=connect_args,
-    echo=False
-)
+engine_kwargs = {
+    "connect_args": connect_args,
+    "echo": False,
+}
+if not is_sqlite:
+    # Render + Supabase PostgreSQL connection pooling settings
+    engine_kwargs.update({
+        "pool_pre_ping": True,
+        "pool_recycle": 300,
+        "pool_size": 5,
+        "max_overflow": 10,
+    })
 
-if settings.DATABASE_URL.startswith("sqlite"):
+engine = create_engine(db_url, **engine_kwargs)
+
+if is_sqlite:
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
@@ -29,6 +41,61 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def migrate_db_columns():
     """Ensure newly added columns exist in SQLite database without losing data."""
+    if not is_sqlite:
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE processing_jobs "
+                "ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0"
+            ))
+            video_columns = {
+                row[0]
+                for row in conn.execute(text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'videos' AND table_schema = current_schema()"
+                )).fetchall()
+            }
+            added_task_statuses = (
+                "transcript_status" not in video_columns
+                or "frames_status" not in video_columns
+            )
+            conn.execute(text(
+                "ALTER TABLE videos ADD COLUMN IF NOT EXISTS "
+                "transcript_status VARCHAR(20) NOT NULL DEFAULT 'pending'"
+            ))
+            conn.execute(text(
+                "ALTER TABLE videos ADD COLUMN IF NOT EXISTS transcript_error TEXT"
+            ))
+            conn.execute(text(
+                "ALTER TABLE videos ADD COLUMN IF NOT EXISTS "
+                "frames_status VARCHAR(20) NOT NULL DEFAULT 'pending'"
+            ))
+            conn.execute(text(
+                "ALTER TABLE videos ADD COLUMN IF NOT EXISTS frames_error TEXT"
+            ))
+            conn.execute(text(
+                "ALTER TABLE videos ADD COLUMN IF NOT EXISTS "
+                "frame_interval INTEGER NOT NULL DEFAULT 10"
+            ))
+            if added_task_statuses:
+                conn.execute(text("""
+                    UPDATE videos
+                    SET transcript_status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM transcripts WHERE transcripts.video_id = videos.id
+                        ) THEN 'ready'
+                        WHEN status = 'Failed' THEN 'failed'
+                        ELSE 'pending'
+                    END,
+                    frames_status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM video_frames WHERE video_frames.video_id = videos.id
+                        ) THEN 'ready'
+                        WHEN status = 'Failed' THEN 'failed'
+                        ELSE 'pending'
+                    END
+                """))
+        return
     from sqlalchemy import text
     try:
         with engine.connect() as conn:
@@ -64,8 +131,42 @@ def migrate_db_columns():
             # 3. Migrate videos table
             video_result = conn.execute(text("PRAGMA table_info(videos)")).fetchall()
             existing_video_cols = {row[1] for row in video_result}
+            added_task_statuses = (
+                "transcript_status" not in existing_video_cols
+                or "frames_status" not in existing_video_cols
+            )
             if "source_url" not in existing_video_cols:
                 conn.execute(text("ALTER TABLE videos ADD COLUMN source_url VARCHAR(500)"))
+            video_task_columns = [
+                ("transcript_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("transcript_error", "TEXT"),
+                ("frames_status", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
+                ("frames_error", "TEXT"),
+                ("frame_interval", "INTEGER NOT NULL DEFAULT 10"),
+            ]
+            for col_name, col_type in video_task_columns:
+                if col_name not in existing_video_cols:
+                    conn.execute(
+                        text(f"ALTER TABLE videos ADD COLUMN {col_name} {col_type}")
+                    )
+            if added_task_statuses:
+                conn.execute(text("""
+                    UPDATE videos
+                    SET transcript_status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM transcripts WHERE transcripts.video_id = videos.id
+                        ) THEN 'ready'
+                        WHEN status = 'Failed' THEN 'failed'
+                        ELSE 'pending'
+                    END,
+                    frames_status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM video_frames WHERE video_frames.video_id = videos.id
+                        ) THEN 'ready'
+                        WHEN status = 'Failed' THEN 'failed'
+                        ELSE 'pending'
+                    END
+                """))
             if "owner_user_id" not in existing_video_cols:
                 conn.execute(text("ALTER TABLE videos ADD COLUMN owner_user_id INTEGER REFERENCES users(id)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_videos_owner_user_id ON videos (owner_user_id)"))
@@ -106,8 +207,17 @@ def migrate_db_columns():
                 # If any still NULL, set to 1
                 conn.execute(text("UPDATE conversations SET user_id = 1 WHERE user_id IS NULL"))
 
+            # 8. Migrate processing_jobs table
+            job_result = conn.execute(text("PRAGMA table_info(processing_jobs)")).fetchall()
+            existing_job_cols = {row[1] for row in job_result}
+            if "progress_percent" not in existing_job_cols:
+                conn.execute(text(
+                    "ALTER TABLE processing_jobs "
+                    "ADD COLUMN progress_percent INTEGER NOT NULL DEFAULT 0"
+                ))
+
             conn.commit()
     except Exception:
-        pass
+        raise
 
 

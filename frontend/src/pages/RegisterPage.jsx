@@ -16,6 +16,7 @@ import {
   FileText
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import ThemeToggle from '../components/common/ThemeToggle';
 
 export default function RegisterPage({ onNavigate }) {
   const { register } = useAuth();
@@ -119,7 +120,12 @@ export default function RegisterPage({ onNavigate }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#070a13] relative flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-hidden select-none">
+    <div className="min-h-[100dvh] bg-[#070a13] relative flex items-center justify-center p-4 sm:p-6 lg:p-8 overflow-hidden select-none">
+      {/* Top right theme toggle */}
+      <div className="absolute top-4 right-4 z-20">
+        <ThemeToggle />
+      </div>
+
       {/* ─── Ambient Glow Architecture (matching Login) ─── */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         <div className="absolute inset-0 bg-gradient-to-b from-[#0b0f1e] via-[#090d1a] to-[#05070d]" />

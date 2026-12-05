@@ -1,8 +1,8 @@
 import sys
 from pathlib import Path
 
-# Ensure the backend directory is in sys.path so 'app' can always be imported
-# whether run directly (python app/main.py), via uvicorn CLI, or in spawned subprocesses.
+# Add the backend directory for imports after this module is located.
+# Uvicorn must use --app-dir backend (or run from backend) to locate app.main.
 backend_dir = Path(__file__).resolve().parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))

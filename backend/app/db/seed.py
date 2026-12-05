@@ -77,7 +77,7 @@ def seed_initial_data_if_empty(db: Session):
 
     demo_video_path = (settings.upload_path / "lecture_ml_intro.mp4").resolve()
     
-    existing_video = db.query(Video).filter(Video.id == 1).first()
+    existing_video = db.query(Video).filter(Video.title == "Introduction to Machine Learning").first()
     if existing_video:
         # Fix file_path if it was stored as relative and ensure media files exist
         if existing_video.file_path != str(demo_video_path) or not Path(existing_video.file_path).exists():
@@ -108,15 +108,22 @@ def seed_initial_data_if_empty(db: Session):
             video_id=demo_video.id,
             segment_id="#100",
             start_time=0.0,
-            end_time=30.0,
-            text="Today we will discuss the working of neural networks and deep learning models..."
+            end_time=25.0,
+            text="Welcome everyone. In this lecture, we explore the core principles of Introduction to Machine Learning."
         ),
         Transcript(
             video_id=demo_video.id,
             segment_id="#101",
-            start_time=30.0,
+            start_time=25.0,
+            end_time=50.0,
+            text="Let us examine the architectural overview and how individual components interact."
+        ),
+        Transcript(
+            video_id=demo_video.id,
+            segment_id="#102",
+            start_time=50.0,
             end_time=60.0,
-            text="A neural network consists of an input layer, hidden layers, and an output layer."
+            text="Notice the specific input signals and data transformations highlighted on this slide."
         )
     ]
     db.add_all(transcripts)
