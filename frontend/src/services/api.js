@@ -359,6 +359,25 @@ export async function generateNotes(videoId) {
   return data;
 }
 
+export async function downloadVideoNotes(videoId, format) {
+  if (!['pdf', 'docx'].includes(format)) {
+    throw new Error('Unsupported study notes export format');
+  }
+  const res = await fetch(`${API_BASE}/videos/${videoId}/notes/export/${format}`, {
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to export study notes' }));
+    throw new Error(err.detail || 'Failed to export study notes');
+  }
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  return {
+    blob: await res.blob(),
+    filename: filename || `study-notes.${format}`
+  };
+}
+
 export async function fetchConversations(videoId) {
   const url = videoId
     ? `${API_BASE}/conversations?video_id=${videoId}`

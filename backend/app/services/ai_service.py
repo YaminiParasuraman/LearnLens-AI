@@ -2959,12 +2959,16 @@ class CloudAIService:
         prompt = (
             f"You are an expert teacher preparing clear, exam-friendly study notes for: {video_title}.\n\n"
             "Use only facts supported by the transcript or supplied frame descriptions/OCR. Do not invent details, examples, formulas, diagrams, or code. "
-            "Synthesize the lecture: do not paraphrase every sentence or create a note for every frame. Remove filler and repetition.\n"
+            "Synthesize the lecture into teacher-quality college study notes: do not paraphrase every sentence or create a note for every frame. "
+            "Remove filler, repetition, generic summaries, and irrelevant visual descriptions. Make each important concept thorough enough for examination preparation: include definitions, how it works, step-by-step processes, relevant examples, and supported advantages, disadvantages, applications, variables, and comparisons.\n"
+            "Use supplementary explanation only when clearly useful and do not present assumptions as lecture facts.\n"
             "Return only the sections that contain useful content. Possible section_key values: introduction, concepts, detailed_explanations, definitions, formulas, examples, diagrams, code, key_points, summary. "
-            "Use meaningful topic headings and concise bullets or numbered steps where they help.\n"
+            "Use meaningful topic headings and subheadings. Use paragraphs for explanations, numbered lists for procedures, bullets for key points, and real Markdown pipe tables for comparisons, differences, advantages/disadvantages, classifications, features, types, algorithms, or structured categories.\n"
+            "Give table headers and columns a clear purpose. Never imitate a table with manually aligned spaces or convert every section into a table.\n"
             "Do not include video timestamps, time ranges, timestamp labels, or time-based headings anywhere in titles or note text.\n"
-            "For diagrams, select a frame only if its description/OCR indicates a meaningful educational diagram, architecture, workflow, structure, or process. "
-            "Ignore decorative images, generic slides, and incidental screenshots. Set frame_id to an ID from the supplied frames and explain what the image represents; otherwise omit the diagram section.\n"
+            "For diagrams, select a frame only when it shows an actual educational visual structure with relationships or technical components: flowchart, architecture, network, UML, data structure, algorithm, formula, technical block, chart, table, or explanatory illustration. "
+            "A topic title, lecture title, introductory heading, handwritten heading, or a person in front of a whiteboard is never sufficient. Reject talking-head, webcam, classroom, empty, blank, decorative, transition, and duplicate frames. "
+            "Do not select OCR text alone and do not fill the diagram section if no genuine visual exists. A small teacher image is acceptable only when the frame clearly contains the real educational visual. Set frame_id only to a supplied frame and explain what the diagram represents; otherwise omit the section.\n"
             "For code, include only a substantive example actually visible in transcript/OCR. Preserve exact syntax, indentation, and line order in code_snippet. "
             "Do not complete fragments or invent missing lines; omit the code section if evidence is incidental or incomplete.\n"
             "Include formulas/equations only when they appear in the evidence. Include definitions, comparisons, applications, and key takeaways only when supported. "
@@ -3150,7 +3154,16 @@ class CloudAIService:
             description = (frame.get("visual_description") or "").strip()
             if not frame.get("id") or not description or description.lower() in {"no desc", "no description"}:
                 continue
-            if not re.search(r"\b(?:diagram|flowchart|architecture|workflow|data.?flow|schematic|graph|structure)\b", description, re.I):
+            if not re.search(
+                r"\b(?:flowchart|architecture diagram|network diagram|uml diagram|"
+                r"data structure|algorithm diagram|algorithm flow|mathematical diagram|"
+                r"technical block diagram|block diagram|diagram|flow chart|"
+                r"state diagram|sequence diagram|class diagram|workflow diagram|"
+                r"circuit diagram|entity.?relationship|er diagram|directed graph|"
+                r"graph|chart|equation|formula|comparison table|code block)\b",
+                description,
+                re.I,
+            ):
                 continue
             notes.append({
                 "title": "Important Diagram",

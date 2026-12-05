@@ -433,6 +433,26 @@ html:not(.dark) .print-code .border-b {
   border-color: var(--border-input);
 }
 
+/* Study Notes: subtle inline code and differentiated code blocks */
+.note-inline-code {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+html[data-theme="light"] .note-inline-code,
+html:not(.dark) .note-inline-code {
+  background-color: #f1f5f9;
+  border-color: #dbe3ec;
+  color: #334155;
+}
+
+html[data-theme="light"] .note-code-block,
+html:not(.dark) .note-code-block {
+  background-color: #f8fafc;
+  border-color: #dbe3ec;
+  color: #1e293b;
+}
+
 /* ── 14. DEPTH SHADOWS (Crisp, minimal SaaS elevation) ── */
 html[data-theme="light"] :where(.shadow-2xl, .shadow-xl, .shadow-lg),
 html:not(.dark) :where(.shadow-2xl, .shadow-xl, .shadow-lg) {
@@ -447,4 +467,158 @@ html:not(.dark) .ring-\[\#0b0f19\] {
 html[data-theme="light"] .ring-offset-\[\#0d1222\],
 html:not(.dark) .ring-offset-\[\#0d1222\] {
   --tw-ring-offset-color: #ffffff;
+}
+
+/* ── 16. QUIZ ANSWER STATES ──
+   Dedicated selectors prevent the app-wide secondary-surface and hover rewrites
+   from turning answer cards dark in light mode. */
+.quiz-answer-option {
+  box-shadow: none;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 160ms ease,
+    box-shadow 160ms ease;
+}
+.quiz-answer-option:not(:disabled):active {
+  transform: translateY(1px);
+}
+.quiz-answer-option:focus-visible {
+  outline: 3px solid rgba(99, 102, 241, 0.28);
+  outline-offset: 2px;
+}
+.quiz-option-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  font-weight: 700;
+}
+
+html[data-theme="light"] .quiz-answer-option-default,
+html:not(.dark) .quiz-answer-option-default {
+  background-color: #ffffff;
+  border-color: #dbe3ec;
+  color: #334155;
+}
+html[data-theme="light"] .quiz-answer-option-default:not(:disabled):hover,
+html:not(.dark) .quiz-answer-option-default:not(:disabled):hover {
+  background-color: #f5f3ff;
+  border-color: #c4b5fd;
+  color: #312e81;
+}
+html[data-theme="light"] .quiz-answer-option-selected,
+html:not(.dark) .quiz-answer-option-selected {
+  background-color: #ede9fe;
+  border-color: #8b5cf6;
+  color: #3730a3;
+  box-shadow: 0 1px 3px rgb(124 58 237 / 0.10);
+}
+html[data-theme="light"] .quiz-answer-option-correct,
+html:not(.dark) .quiz-answer-option-correct {
+  background-color: #ecfdf5;
+  border-color: #10b981;
+  color: #065f46;
+  font-weight: 600;
+}
+html[data-theme="light"] .quiz-answer-option-incorrect,
+html:not(.dark) .quiz-answer-option-incorrect {
+  background-color: #fef2f2;
+  border-color: #ef4444;
+  color: #991b1b;
+  font-weight: 600;
+}
+html[data-theme="light"] .quiz-answer-option-disabled,
+html:not(.dark) .quiz-answer-option-disabled {
+  background-color: #f8fafc;
+  border-color: #e2e8f0;
+  color: #94a3b8;
+  cursor: not-allowed;
+  opacity: 1;
+  box-shadow: none;
+}
+
+html[data-theme="light"] .quiz-option-badge,
+html:not(.dark) .quiz-option-badge {
+  background-color: #e2e8f0;
+  color: #475569;
+}
+html[data-theme="light"] .quiz-option-badge-selected,
+html:not(.dark) .quiz-option-badge-selected {
+  background-color: #7c3aed;
+  color: #ffffff;
+}
+html[data-theme="light"] .quiz-option-badge-correct,
+html:not(.dark) .quiz-option-badge-correct {
+  background-color: #059669;
+  color: #ffffff;
+}
+html[data-theme="light"] .quiz-option-badge-incorrect,
+html:not(.dark) .quiz-option-badge-incorrect {
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
+.dark .quiz-answer-option-default,
+html[data-theme="dark"] .quiz-answer-option-default {
+  background-color: #151c30;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+.dark .quiz-answer-option-default:not(:disabled):hover,
+html[data-theme="dark"] .quiz-answer-option-default:not(:disabled):hover {
+  background-color: #1e2744;
+  border-color: #6366f1;
+  color: #f1f5f9;
+}
+.dark .quiz-answer-option-selected,
+html[data-theme="dark"] .quiz-answer-option-selected {
+  background-color: #312e81;
+  border-color: #818cf8;
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgb(129 140 248 / 0.12);
+}
+.dark .quiz-answer-option-correct,
+html[data-theme="dark"] .quiz-answer-option-correct {
+  background-color: rgba(6, 78, 59, 0.78);
+  border-color: #34d399;
+  color: #d1fae5;
+  font-weight: 600;
+}
+.dark .quiz-answer-option-incorrect,
+html[data-theme="dark"] .quiz-answer-option-incorrect {
+  background-color: rgba(127, 29, 29, 0.72);
+  border-color: #f87171;
+  color: #fee2e2;
+  font-weight: 600;
+}
+.dark .quiz-answer-option-disabled,
+html[data-theme="dark"] .quiz-answer-option-disabled {
+  background-color: rgba(30, 41, 59, 0.55);
+  border-color: #334155;
+  color: #64748b;
+  cursor: not-allowed;
+  opacity: 1;
+  box-shadow: none;
+}
+.dark .quiz-option-badge,
+html[data-theme="dark"] .quiz-option-badge {
+  background-color: #334155;
+  color: #94a3b8;
+}
+.dark .quiz-option-badge-selected,
+html[data-theme="dark"] .quiz-option-badge-selected {
+  background-color: #4f46e5;
+  color: #ffffff;
+}
+.dark .quiz-option-badge-correct,
+html[data-theme="dark"] .quiz-option-badge-correct {
+  background-color: #059669;
+  color: #ffffff;
+}
+.dark .quiz-option-badge-incorrect,
+html[data-theme="dark"] .quiz-option-badge-incorrect {
+  background-color: #dc2626;
+  color: #ffffff;
 }

@@ -275,6 +275,17 @@ export default function QuizCard({ videoId, onViewAll }) {
                 </button>
               </div>
             </div>
+            <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
+                style={{ width: `${(answeredCount / quizzes.length) * 100}%` }}
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax={quizzes.length}
+                aria-valuenow={answeredCount}
+                aria-label={`${answeredCount} of ${quizzes.length} questions answered`}
+              />
+            </div>
 
             {/* Score Banner when submitted */}
             {submissionResult && (
@@ -319,29 +330,27 @@ export default function QuizCard({ videoId, onViewAll }) {
               {currentOptions.map((opt) => {
                 const optId = opt.id;
                 const isSelected = selectedAnswers[currentQ.id] === optId;
-
-                // Color coding post-submission
-                let optionStyle = 'bg-[#F8FAFC] dark:bg-[#151c30] hover:bg-[#F1F5F9] dark:hover:bg-[#19223b] border-[#E2E8F0] dark:border-slate-800/80 text-[#172033] dark:text-slate-300';
-                let badgeStyle = 'bg-[#E2E8F0] dark:bg-slate-800 text-[#475569] dark:text-slate-400';
+                const correctAnswerId = String(currentQ.correct_answer || '').trim().toUpperCase();
+                const isCorrectAnswer = String(optId).trim().toUpperCase() === correctAnswerId;
+                let optionState = 'default';
+                let badgeStyle = 'quiz-option-badge';
                 let iconEl = null;
 
                 if (submissionResult) {
-                  const isCorrectAnswer = (optId === currentQ.correct_answer?.trim()?.toUpperCase());
                   if (isCorrectAnswer) {
-                    optionStyle = 'bg-[#ECFDF5] dark:bg-emerald-950/40 border-[#10B981] dark:border-emerald-500/80 text-[#065F46] dark:text-emerald-200 font-semibold';
-                    badgeStyle = 'bg-[#059669] dark:bg-emerald-600 text-white';
+                    optionState = 'correct';
+                    badgeStyle = 'quiz-option-badge quiz-option-badge-correct';
                     iconEl = <Check className="w-3.5 h-3.5 text-[#059669] dark:text-emerald-400 shrink-0" />;
                   } else if (isSelected && !isCorrectAnswer) {
-                    optionStyle = 'bg-[#FEF2F2] dark:bg-red-950/40 border-[#EF4444] dark:border-red-500/80 text-[#991B1B] dark:text-red-200 font-medium';
-                    badgeStyle = 'bg-[#DC2626] dark:bg-red-600 text-white';
+                    optionState = 'incorrect';
+                    badgeStyle = 'quiz-option-badge quiz-option-badge-incorrect';
                     iconEl = <X className="w-3.5 h-3.5 text-[#DC2626] dark:text-red-400 shrink-0" />;
                   } else {
-                    optionStyle = 'bg-[#F8FAFC]/60 dark:bg-[#151c30]/40 border-[#E2E8F0] dark:border-slate-800/40 text-[#94A3B8] dark:text-slate-500';
-                    badgeStyle = 'bg-[#E2E8F0]/60 dark:bg-slate-800/50 text-[#94A3B8] dark:text-slate-500';
+                    optionState = 'disabled';
                   }
                 } else if (isSelected) {
-                  optionStyle = 'bg-[#EEF2FF] dark:bg-[#1e274a] border-[#2563EB] dark:border-indigo-500/80 text-[#3730A3] dark:text-white font-medium shadow-sm';
-                  badgeStyle = 'bg-[#2563EB] dark:bg-indigo-600 text-white';
+                  optionState = 'selected';
+                  badgeStyle = 'quiz-option-badge quiz-option-badge-selected';
                   iconEl = <Check className="w-3.5 h-3.5 text-[#2563EB] dark:text-indigo-400 shrink-0" />;
                 }
 
@@ -351,7 +360,8 @@ export default function QuizCard({ videoId, onViewAll }) {
                     type="button"
                     onClick={() => handleSelectOption(currentQ.id, optId)}
                     disabled={Boolean(submissionResult)}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between border transition-all ${optionStyle}`}
+                    className={`quiz-answer-option quiz-answer-option-${optionState} w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between border transition-all min-h-[44px]`}
+                    aria-pressed={isSelected}
                   >
                     <div className="flex items-center gap-2">
                       <span

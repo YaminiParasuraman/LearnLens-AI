@@ -3,6 +3,7 @@ import os
 import json
 import re
 import shutil
+from io import BytesIO
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional
@@ -54,6 +55,8 @@ from app.services.ai_service import (
     question_requests_visual_evidence,
 )
 from app.services.ocr_service import ocr_service
+from app.services.study_frame_filter import select_educational_frames
+from app.services.study_notes_export import build_docx, build_pdf, safe_filename
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -929,6 +932,68 @@ async def get_video_notes(
     )
 
 
+def _export_video_notes(
+    video_id: int,
+    file_format: str,
+    current_user: User,
+    db: Session,
+) -> StreamingResponse:
+    video = get_user_video_or_404(video_id, current_user, db)
+    notes = (
+        db.query(StudyNote)
+        .filter(StudyNote.video_id == video.id)
+        .order_by(StudyNote.id.asc())
+        .all()
+    )
+    if not notes:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No study notes are available to export.",
+        )
+
+    frame_ids = {note.frame_id for note in notes if note.frame_id is not None}
+    frames = (
+        db.query(VideoFrame)
+        .filter(VideoFrame.id.in_(frame_ids), VideoFrame.video_id == video.id)
+        .all()
+        if frame_ids
+        else []
+    )
+    frame_paths = {frame.id: frame.file_path for frame in frames}
+
+    if file_format == "pdf":
+        payload = build_pdf(video.title, notes, frame_paths)
+        media_type = "application/pdf"
+    else:
+        payload = build_docx(video.title, notes, frame_paths)
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    filename = safe_filename(video.title, file_format)
+    return StreamingResponse(
+        BytesIO(payload),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/videos/{video_id}/notes/export/pdf", tags=["Notes"])
+async def export_video_notes_pdf(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _export_video_notes(video_id, "pdf", current_user, db)
+
+
+@router.get("/videos/{video_id}/notes/export/docx", tags=["Notes"])
+async def export_video_notes_docx(
+    video_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _export_video_notes(video_id, "docx", current_user, db)
+
+
 @router.post("/videos/{video_id}/notes/generate", response_model=List[StudyNoteResponse], tags=["Notes"])
 async def generate_video_notes(
     video_id: int,
@@ -977,6 +1042,7 @@ async def generate_video_notes(
         }
         for f in frames
     ]
+    frame_dicts = select_educational_frames(frame_dicts)
 
     # Generate notes via AI service
     try:

@@ -320,6 +320,17 @@ export default function QuizPage({ onSelectTab }) {
                 {submissionResult ? 'Completed' : 'In Progress'}
               </span>
             </div>
+            <div className="w-full h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
+                style={{ width: `${(answeredCount / quizzes.length) * 100}%` }}
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax={quizzes.length}
+                aria-valuenow={answeredCount}
+                aria-label={`${answeredCount} of ${quizzes.length} questions answered`}
+              />
+            </div>
           </div>
 
           {quizzes.map((quiz, qIdx) => {
@@ -393,28 +404,27 @@ export default function QuizPage({ onSelectTab }) {
                   {options.map((opt) => {
                     const optId = opt.id;
                     const isSelected = selectedAnswers[quiz.id] === optId;
-
-                    let optCardClass = 'bg-[#151c30] hover:bg-[#19223b] border-slate-800/80 text-slate-300';
-                    let badgeClass = 'bg-slate-800 text-slate-400';
+                    const correctAnswerId = String(quiz.correct_answer || '').trim().toUpperCase();
+                    const isCorrect = String(optId).trim().toUpperCase() === correctAnswerId;
+                    let optionState = 'default';
+                    let badgeClass = 'quiz-option-badge';
                     let feedbackIcon = null;
 
                     if (submissionResult) {
-                      const isCorrect = (optId === quiz.correct_answer?.trim()?.toUpperCase());
                       if (isCorrect) {
-                        optCardClass = 'bg-emerald-950/50 border-emerald-500/80 text-emerald-200 font-semibold shadow-sm';
-                        badgeClass = 'bg-emerald-600 text-white';
+                        optionState = 'correct';
+                        badgeClass = 'quiz-option-badge quiz-option-badge-correct';
                         feedbackIcon = <Check className="w-4 h-4 text-emerald-400 shrink-0" />;
                       } else if (isSelected && !isCorrect) {
-                        optCardClass = 'bg-red-950/50 border-red-500/80 text-red-200 font-medium shadow-sm';
-                        badgeClass = 'bg-red-600 text-white';
+                        optionState = 'incorrect';
+                        badgeClass = 'quiz-option-badge quiz-option-badge-incorrect';
                         feedbackIcon = <X className="w-4 h-4 text-red-400 shrink-0" />;
                       } else {
-                        optCardClass = 'bg-[#151c30]/40 border-slate-800/40 text-slate-500';
-                        badgeClass = 'bg-slate-800/40 text-slate-500';
+                        optionState = 'disabled';
                       }
                     } else if (isSelected) {
-                      optCardClass = 'bg-[#1e274a] border-indigo-500/80 text-white font-medium shadow-md';
-                      badgeClass = 'bg-indigo-600 text-white';
+                      optionState = 'selected';
+                      badgeClass = 'quiz-option-badge quiz-option-badge-selected';
                       feedbackIcon = <Check className="w-4 h-4 text-indigo-400 shrink-0" />;
                     }
 
@@ -424,7 +434,8 @@ export default function QuizPage({ onSelectTab }) {
                         type="button"
                         onClick={() => handleSelectOption(quiz.id, optId)}
                         disabled={Boolean(submissionResult)}
-                        className={`text-left p-3.5 rounded-xl border flex items-center justify-between gap-2 transition-all min-h-[48px] cursor-pointer ${optCardClass}`}
+                        className={`quiz-answer-option quiz-answer-option-${optionState} text-left p-3.5 rounded-xl border flex items-center justify-between gap-2 transition-all min-h-[48px] cursor-pointer`}
+                        aria-pressed={isSelected}
                       >
                         <div className="flex items-center gap-3">
                           <span

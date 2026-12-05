@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText,
   Sparkles,
@@ -8,7 +8,7 @@ import {
   ChevronUp,
   Copy,
   Check,
-  Printer,
+  Download,
   Image as ImageIcon,
   Code2,
   BookOpen,
@@ -19,6 +19,7 @@ import {
   fetchVideos,
   fetchVideoNotes,
   generateNotes,
+  downloadVideoNotes,
   getFrameImageUrl,
   subscribeToDataChanges
 } from '../services/api';
@@ -123,46 +124,152 @@ function FormattedContent({ text }) {
 
   const lines = stripNoteTimestampReferences(text).split('\n');
 
-  return (
-    <div className="space-y-2">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={idx} className="h-1" />;
+  const elements = [];
+  let index = 0;
 
-        // Subheading (### or ####)
-        if (trimmed.startsWith('###')) {
-          const headingText = trimmed.replace(/^#+\s*/, '');
-          return (
-            <h4
-              key={idx}
-              className="text-xs font-bold text-indigo-300 mt-3 mb-1 tracking-wide flex items-center gap-1.5"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 shrink-0" />
-              <span>{renderFormattedSpans(headingText)}</span>
-            </h4>
-          );
-        }
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
 
-        // Bullet points
-        if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
-          const bulletText = trimmed.replace(/^[•\-]\s*/, '');
-          return (
-            <div key={idx} className="flex items-start gap-2 text-xs text-slate-200 leading-relaxed pl-1">
-              <span className="text-indigo-400 mt-1 shrink-0">•</span>
-              <div className="flex-1">{renderFormattedSpans(bulletText)}</div>
-            </div>
-          );
-        }
+    if (!trimmed) {
+      index += 1;
+      continue;
+    }
 
-        // Regular paragraph line
-        return (
-          <p key={idx} className="text-xs text-slate-300 leading-relaxed">
-            {renderFormattedSpans(trimmed)}
-          </p>
-        );
-      })}
-    </div>
-  );
+    if (trimmed.startsWith('```')) {
+      const codeLines = [];
+      index += 1;
+      while (index < lines.length && !lines[index].trim().startsWith('```')) {
+        codeLines.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      elements.push(
+        <pre
+          key={`code-${index}`}
+          className="note-code-block max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-slate-300 bg-slate-100 px-3 py-3 font-mono text-[11px] leading-relaxed text-slate-800 dark:border-slate-700/80 dark:bg-slate-950/70 dark:text-slate-100"
+        >
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      );
+      continue;
+    }
+
+    if (trimmed.includes('|') && index + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[index + 1].trim())) {
+      const parseCells = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+      const headers = parseCells(trimmed);
+      const tableRows = [];
+      index += 2;
+      while (index < lines.length && lines[index].includes('|')) {
+        const row = lines[index].trim();
+        if (row) tableRows.push(parseCells(row));
+        index += 1;
+      }
+      elements.push(
+        <div key={`table-${index}`} className="w-full overflow-x-auto rounded-xl border border-slate-700/80">
+          <table className="w-full table-fixed border-collapse text-xs">
+            <thead className="bg-slate-800/90">
+              <tr>
+                {headers.map((header, columnIndex) => (
+                  <th
+                    key={columnIndex}
+                    scope="col"
+                    className="border-b border-r border-slate-700 px-3 py-2 text-left font-semibold text-indigo-200 last:border-r-0 align-top"
+                  >
+                    {renderFormattedSpans(header)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {tableRows.map((row, rowIndex) => (
+                <tr key={rowIndex} className="odd:bg-slate-900/20 even:bg-slate-900/40">
+                  {headers.map((_, columnIndex) => (
+                    <td
+                      key={columnIndex}
+                      className="break-words border-b border-r border-slate-800 px-3 py-2.5 text-slate-200 last:border-r-0 align-top"
+                    >
+                      {renderFormattedSpans(row[columnIndex] || '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#+\s*/, '');
+      const level = trimmed.match(/^#+/)?.[0].length || 3;
+      const Heading = level <= 2 ? 'h3' : 'h4';
+      elements.push(
+        <Heading
+          key={`heading-${index}`}
+          className="mt-3 mb-1 flex items-center gap-1.5 text-xs font-bold tracking-wide text-indigo-300"
+        >
+          <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-indigo-400" />
+          <span>{renderFormattedSpans(headingText)}</span>
+        </Heading>
+      );
+      index += 1;
+      continue;
+    }
+
+    if (/^(?:•|-|\*)\s+/.test(trimmed)) {
+      const items = [];
+      while (index < lines.length) {
+        const bullet = lines[index].trim();
+        const match = bullet.match(/^(?:•|-|\*)\s+(.+)$/);
+        if (!match) break;
+        items.push(match[1]);
+        index += 1;
+      }
+      elements.push(
+        <ul key={`bullets-${index}`} className="space-y-1.5 pl-1">
+          {items.map((item, itemIndex) => (
+            <li key={itemIndex} className="flex items-start gap-2 text-xs leading-relaxed text-slate-200">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+              <span className="flex-1">{renderFormattedSpans(item)}</span>
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items = [];
+      while (index < lines.length) {
+        const numbered = lines[index].trim();
+        const match = numbered.match(/^\d+[.)]\s+(.+)$/);
+        if (!match) break;
+        items.push(match[1]);
+        index += 1;
+      }
+      elements.push(
+        <ol key={`steps-${index}`} className="list-decimal space-y-1.5 pl-5 marker:font-semibold marker:text-indigo-300">
+          {items.map((item, itemIndex) => (
+            <li key={itemIndex} className="text-xs leading-relaxed text-slate-200 pl-1">
+              {renderFormattedSpans(item)}
+            </li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    elements.push(
+      <p key={`paragraph-${index}`} className="text-xs leading-relaxed text-slate-300">
+        {renderFormattedSpans(trimmed)}
+      </p>
+    );
+    index += 1;
+  }
+
+  return <div className="space-y-2">{elements}</div>;
 }
 
 /** Parses **bold** and `code` inside a text line. */
@@ -190,7 +297,7 @@ function renderFormattedSpans(text) {
       parts.push(
         <code
           key={match.index}
-          className="px-1.5 py-0.5 rounded bg-slate-800/90 font-mono text-[11px] text-pink-300 border border-slate-700/60"
+          className="note-inline-code mx-0.5 inline rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 align-baseline font-mono text-[11px] font-medium leading-[1.2] text-slate-700 break-words dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-200"
         >
           {token.slice(1, -1)}
         </code>
@@ -214,11 +321,25 @@ export default function StudyNotesPage({ onSelectTab }) {
   const [loadingVideos, setLoadingVideos] = useState(true);
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
+  const [exportFeedback, setExportFeedback] = useState(null);
   const [copiedCodeId, setCopiedCodeId] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
   const [notesSearch, setNotesSearch] = useState('');
   const [collapsedSections, setCollapsedSections] = useState({});
   const [error, setError] = useState(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   // Load videos list
   useEffect(() => {
@@ -288,8 +409,28 @@ export default function StudyNotesPage({ onSelectTab }) {
     }
   };
 
-  const handlePrintPDF = () => {
-    window.print();
+  const handleExport = async (format) => {
+    if (!selectedVideoId || exportingFormat) return;
+    setExportMenuOpen(false);
+    setExportingFormat(format);
+    setExportFeedback(null);
+    setError(null);
+    try {
+      const { blob, filename } = await downloadVideoNotes(selectedVideoId, format);
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setExportFeedback(`Study notes downloaded as ${format === 'pdf' ? 'PDF' : 'Word'}.`);
+    } catch (err) {
+      setError(err.message || 'Failed to export study notes');
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   const toggleSection = (id) => {
@@ -404,17 +545,49 @@ export default function StudyNotesPage({ onSelectTab }) {
           </button>
 
           {notes.length > 0 && (
-            <>
+            <div ref={exportMenuRef} className="relative">
               <button
                 type="button"
-                onClick={handlePrintPDF}
-                className="px-3 py-2 bg-indigo-900/40 hover:bg-indigo-900/60 text-indigo-300 border border-indigo-700/50 text-xs font-semibold rounded-xl transition inline-flex items-center gap-1.5"
-                title="Print or Save as PDF"
+                onClick={() => setExportMenuOpen((open) => !open)}
+                disabled={Boolean(exportingFormat)}
+                className="px-3 py-2 bg-indigo-900/40 hover:bg-indigo-900/60 text-indigo-300 border border-indigo-700/50 text-xs font-semibold rounded-xl transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
               >
-                <Printer className="w-3.5 h-3.5" />
-                Download PDF
+                {exportingFormat ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {exportingFormat ? 'Preparing Download...' : 'Download Notes'}
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${exportMenuOpen ? 'rotate-180' : ''}`} />
               </button>
-            </>
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-700 bg-[#151c30] p-1.5 shadow-2xl z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExport('pdf')}
+                    className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-indigo-900/50 hover:text-white transition inline-flex items-center gap-2"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                    Download as PDF
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExport('docx')}
+                    className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-indigo-900/50 hover:text-white transition inline-flex items-center gap-2"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                    Download as Word (.docx)
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -422,6 +595,11 @@ export default function StudyNotesPage({ onSelectTab }) {
       {error && (
         <div className="no-print p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-400">
           {error}
+        </div>
+      )}
+      {exportFeedback && (
+        <div role="status" className="no-print p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-xs text-emerald-400">
+          {exportFeedback}
         </div>
       )}
 
@@ -525,6 +703,18 @@ export default function StudyNotesPage({ onSelectTab }) {
         </div>
       ) : (
         <div className="space-y-4">
+          {!notes.some((note) => note.section_key === 'diagrams') &&
+            (activeFilter === 'All' || activeFilter === 'diagrams') && (
+              <div className="rounded-xl border border-slate-800/80 bg-[#121827] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-slate-500" />
+                  <h3 className="text-sm font-semibold text-slate-200">Important Diagrams</h3>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  No important diagrams found in this lecture.
+                </p>
+              </div>
+            )}
           {filteredNotes.map((note) => {
             const config = SECTION_CONFIG[note.section_key] || SECTION_CONFIG[note.title] || {
               icon: '📌',

@@ -36,17 +36,10 @@ The application is designed for high performance and low local resource consumpt
 ### 4. Automated Study Tools
 
 **Study Notes Generator**
-- Generate structured study notes automatically.
-- Organize notes into eight sections:
-  1. Introduction
-  2. Concepts
-  3. Definitions
-  4. Examples
-  5. Code
-  6. Diagrams
-  7. Key Points
-  8. Summary
-- Export notes in Markdown format.
+- Generate concise, structured college notes from lecture transcripts and useful slide evidence.
+- Filter talking-head, empty, blurry, transition, irrelevant, and near-duplicate frames while retaining educational visuals.
+- Organize notes around relevant concepts, definitions, formulas, examples, code, diagrams, key points, and summaries.
+- Download complete notes as paginated PDF or editable Word (.docx), including tables, code, and relevant slide images.
 
 **Interactive Quiz Generator**
 - Generate multiple-choice questions.
