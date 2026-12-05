@@ -177,15 +177,27 @@ export async function clearUserChatHistory() {
 export async function fetchVideos() {
   const headers = getAuthHeader();
   if (!headers.Authorization) return [];
-  const res = await fetch(`${API_BASE}/videos`, {
-    headers
-  });
-  if (res.status === 401) {
-    localStorage.removeItem('learnlens_token');
-    return [];
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${API_BASE}/videos`, {
+      headers,
+      signal: controller.signal
+    });
+    if (res.status === 401) {
+      localStorage.removeItem('learnlens_token');
+      return [];
+    }
+    if (!res.ok) throw new Error('Failed to fetch videos');
+    return res.json();
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Loading videos timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  if (!res.ok) throw new Error('Failed to fetch videos');
-  return res.json();
 }
 
 export async function fetchVideoDetail(videoId) {

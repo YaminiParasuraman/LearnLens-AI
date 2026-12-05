@@ -85,6 +85,8 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
   const [selectedVideo, setSelectedVideo] = useState(null);
   const [videoDetail, setVideoDetail] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [videoError, setVideoError] = useState(false);
   const [videoRetryKey, setVideoRetryKey] = useState(0);
   const [currentPlaybackTime, setCurrentPlaybackTime] = useState(0);
@@ -131,6 +133,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
     let requestId = 0;
     const load = async () => {
       const currentRequestId = ++requestId;
+      setLoadError(null);
       try {
         const result = await fetchVideos();
         if (cancelled || currentRequestId !== requestId) return;
@@ -143,7 +146,10 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
           null
         );
       } catch (err) {
-        if (!cancelled) console.error('Failed to load videos:', err);
+        if (!cancelled) {
+          console.error('Failed to load videos:', err);
+          setLoadError(err?.message || 'Failed to load videos. Please try again.');
+        }
       } finally {
         if (!cancelled && currentRequestId === requestId) setLoading(false);
       }
@@ -154,7 +160,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
       cancelled = true;
       unsubscribe();
     };
-  }, []);
+  }, [reloadNonce]);
 
   // Sync external video selection from TopNav search/notifications
   useEffect(() => {
@@ -286,36 +292,49 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
         const nextFramesStatus = String(
           st.frames_status || selectedVideo.frames_status || 'pending'
         ).toLowerCase();
+        const nextError = st.error_message || selectedVideo.error_message;
+        const nextTranscriptError = st.transcript_error || null;
+        const nextFramesError = st.frames_error || null;
+        const nextFrameInterval = st.frame_interval || selectedVideo.frame_interval;
         const resourceStateChanged =
           nextVideoStatus !== selectedVideo.status ||
           nextTranscriptStatus !== transcriptStatus ||
           nextFramesStatus !== framesStatus;
-        setSelectedVideo((current) =>
-          current && Number(current.id) === Number(selectedVideo.id)
-            ? {
-                ...current,
-                status: nextVideoStatus,
-                transcript_status: nextTranscriptStatus,
-                transcript_error: st.transcript_error || null,
-                frames_status: nextFramesStatus,
-                frames_error: st.frames_error || null,
-                error_message: st.error_message || current.error_message,
-                frame_interval: st.frame_interval || current.frame_interval
-              }
-            : current
-        );
-        setVideos((current) =>
-          current.map((video) =>
-            Number(video.id) === Number(selectedVideo.id)
+        const metadataChanged =
+          resourceStateChanged ||
+          nextError !== selectedVideo.error_message ||
+          nextTranscriptError !== (selectedVideo.transcript_error || null) ||
+          nextFramesError !== (selectedVideo.frames_error || null) ||
+          nextFrameInterval !== selectedVideo.frame_interval;
+
+        if (metadataChanged) {
+          setSelectedVideo((current) =>
+            current && Number(current.id) === Number(selectedVideo.id)
               ? {
-                  ...video,
+                  ...current,
                   status: nextVideoStatus,
                   transcript_status: nextTranscriptStatus,
-                  frames_status: nextFramesStatus
+                  transcript_error: nextTranscriptError,
+                  frames_status: nextFramesStatus,
+                  frames_error: nextFramesError,
+                  error_message: nextError,
+                  frame_interval: nextFrameInterval
                 }
-              : video
-          )
-        );
+              : current
+          );
+          setVideos((current) =>
+            current.map((video) =>
+              Number(video.id) === Number(selectedVideo.id)
+                ? {
+                    ...video,
+                    status: nextVideoStatus,
+                    transcript_status: nextTranscriptStatus,
+                    frames_status: nextFramesStatus
+                  }
+                : video
+            )
+          );
+        }
         const frameCountChanged =
           Number(st.frames_extracted || 0) !== videoFrameCountRef.current;
         const transcriptCountChanged =
@@ -466,6 +485,28 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
     return (
       <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-10 flex items-center justify-center shadow-sm dark:shadow-lg">
         <Loader2 className="w-6 h-6 text-[#64748B] dark:text-slate-400 animate-spin" />
+      </div>
+    );
+  }
+
+  if (loadError && videos.length === 0) {
+    return (
+      <div className="bg-white dark:bg-[#121827] border border-[#E2E8F0] dark:border-slate-800/80 rounded-2xl p-10 text-center shadow-sm dark:shadow-lg space-y-3">
+        <Film className="w-9 h-9 text-[#64748B] dark:text-slate-500 mx-auto" />
+        <p className="text-sm font-medium text-[#172033] dark:text-slate-200">
+          Unable to load videos right now.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            setLoadError(null);
+            setReloadNonce((n) => n + 1);
+          }}
+          className="px-4 py-2 rounded-xl text-xs font-semibold text-[#172033] dark:text-slate-200 bg-[#F1F5F9] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 border border-[#CBD5E1] dark:border-slate-700 transition cursor-pointer"
+        >
+          Retry
+        </button>
       </div>
     );
   }
