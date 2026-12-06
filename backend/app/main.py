@@ -1,4 +1,5 @@
 import sys
+import asyncio
 from pathlib import Path
 
 # Add the backend directory for imports after this module is located.
@@ -18,23 +19,35 @@ from app.db.session import engine, SessionLocal, migrate_db_columns
 from app.db.seed import seed_initial_data_if_empty
 from app.api.endpoints import router as api_router
 from app.api.auth import router as auth_router
+from app.services.video_processor import video_processor
+from app.services.ocr_service import ocr_service
 import app.models.models  # Ensures all models are imported for table creation
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 1. Create tables on startup and migrate columns
-    Base.metadata.create_all(bind=engine)
-    migrate_db_columns()
-    
-    # 2. Seed initial realistic demo data if database is empty
-    db = SessionLocal()
+    video_processor.start()
     try:
-        seed_initial_data_if_empty(db)
-    finally:
-        db.close()
+        # 1. Create tables on startup and migrate columns
+        Base.metadata.create_all(bind=engine)
+        migrate_db_columns()
 
-    yield
+        # 2. Seed initial realistic demo data if database is empty
+        db = SessionLocal()
+        try:
+            seed_initial_data_if_empty(db)
+        finally:
+            db.close()
+
+        yield
+    finally:
+        try:
+            await asyncio.to_thread(video_processor.shutdown)
+        finally:
+            try:
+                ocr_service.close()
+            finally:
+                engine.dispose()
 
 
 app = FastAPI(
@@ -98,10 +111,10 @@ async def health_alias():
 app.include_router(api_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 
-
 if __name__ == "__main__":
     import multiprocessing
-    multiprocessing.freeze_support()
-    import uvicorn
-    app_dir = str(backend_dir / "app")
-    uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG, reload_dirs=[app_dir] if settings.DEBUG else None)
+
+    if multiprocessing.current_process().name == "MainProcess":
+        import uvicorn
+
+        uvicorn.run(app, host=settings.HOST, port=settings.PORT)

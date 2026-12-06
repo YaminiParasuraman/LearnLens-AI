@@ -350,7 +350,7 @@ export default function TopNav({ searchQuery = '', onSearchChange, onSelectTab, 
             aria-expanded={showDropdown}
             className="flex items-center gap-2.5 pl-2 cursor-pointer select-none hover:opacity-80 transition"
           >
-            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#7C3AED] to-[#2563EB] dark:from-purple-600 dark:to-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-md shadow-purple-600/20 dark:shadow-purple-600/30">
+            <div className="w-9 h-9 rounded-full accent-gradient flex items-center justify-center text-white font-bold text-sm shadow-md shadow-purple-600/20 dark:shadow-purple-600/30">
               {initials}
             </div>
             <span className="text-sm font-semibold text-[#172033] dark:text-slate-200 hidden sm:inline">

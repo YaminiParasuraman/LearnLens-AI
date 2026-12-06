@@ -94,8 +94,22 @@ class VideoStatusProgressTests(unittest.TestCase):
             self.assertEqual(db.commit.call_count, 3)
             self.assertEqual(job.progress_percent, 31)
         finally:
-            processor._executor.shutdown(wait=True)
-            processor._task_executor.shutdown(wait=True)
+            processor.shutdown()
+
+    def test_video_processor_executors_can_restart_after_shutdown(self):
+        processor = VideoProcessorService()
+        processor.start()
+        first_video_executor = processor._executor
+        first_resource_executor = processor._task_executor
+
+        processor.shutdown()
+
+        self.assertIsNone(processor._executor)
+        self.assertIsNone(processor._task_executor)
+        processor.start()
+        self.assertIsNot(processor._executor, first_video_executor)
+        self.assertIsNot(processor._task_executor, first_resource_executor)
+        processor.shutdown()
 
     def test_upload_starts_processing_with_the_selected_frame_interval(self):
         db = Mock()

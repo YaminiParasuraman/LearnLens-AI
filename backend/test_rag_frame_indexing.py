@@ -55,6 +55,11 @@ class RagFrameIndexingTests(unittest.TestCase):
                 embedded_texts.extend(texts)
                 return [_vector() for _ in texts]
 
+            frames_root_patch = patch(
+                "app.services.rag_service.settings.FRAMES_DIR",
+                temp_dir,
+            )
+            frames_root_patch.start()
             try:
                 with patch(
                     "app.services.rag_service.embedding_service.generate_embeddings",
@@ -70,9 +75,16 @@ class RagFrameIndexingTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     embedded_texts,
-                    [frame.visual_description],
+                    [
+                        "Visual description: "
+                        "Educational slide text: x = 10 != https://example.com/a_b?x=10&y=20\n"
+                        "Educational slide text: x = 10\n!=\n"
+                        "https://example.com/a_b?x=10&y=20"
+                    ],
                 )
-                self.assertIsNotNone(deserialize_embedding(frame.embedding, frame.visual_description))
+                self.assertIsNotNone(
+                    deserialize_embedding(frame.embedding, embedded_texts[0])
+                )
                 self.assertEqual(indexed_frames[0].id, frame_id)
 
                 with patch(
@@ -93,6 +105,78 @@ class RagFrameIndexingTests(unittest.TestCase):
                     retrieved_frames[0]["visual_description"],
                     "Educational slide text: x = 10 != https://example.com/a_b?x=10&y=20",
                 )
+            finally:
+                frames_root_patch.stop()
+                db.close()
+                engine.dispose()
+
+    def test_existing_ocr_and_description_are_retrievable_without_an_image_file(self):
+        with tempfile.TemporaryDirectory(prefix="rag-missing-frame-image-test-") as temp_dir:
+            database_path = Path(temp_dir) / "test.sqlite"
+            engine = create_engine(f"sqlite:///{database_path}")
+            Base.metadata.create_all(engine)
+            db = sessionmaker(bind=engine, autoflush=False)()
+            video = Video(
+                title="Missing image retrieval test",
+                filename="video.mp4",
+                file_path=str(Path(temp_dir) / "video.mp4"),
+                file_size=1,
+                mime_type="video/mp4",
+            )
+            db.add(video)
+            db.flush()
+            frame = VideoFrame(
+                video_id=video.id,
+                frame_index=1,
+                timestamp=5,
+                timestamp_formatted="00:05",
+                filename="missing.jpg",
+                file_path=str(Path(temp_dir) / "missing.jpg"),
+                ocr_text="Binary search halves the sorted list.",
+                visual_description="A diagram shows the binary search process.",
+                description_status="failed",
+                embedding_status="pending",
+            )
+            db.add(frame)
+            db.commit()
+            frame_id = frame.id
+            embedded_texts = []
+
+            def capture_embeddings(texts):
+                embedded_texts.extend(texts)
+                return [_vector() for _ in texts]
+
+            try:
+                with patch(
+                    "app.services.rag_service.embedding_service.generate_embeddings",
+                    side_effect=capture_embeddings,
+                ):
+                    retrieved = rag_service.retrieve_relevant_frames(
+                        video.id,
+                        "binary search",
+                        top_k=1,
+                        db=db,
+                        threshold=0.5,
+                    )
+
+                db.refresh(frame)
+                self.assertEqual(len(retrieved), 1)
+                self.assertEqual(retrieved[0]["frame_id"], frame_id)
+                self.assertEqual(
+                    retrieved[0]["ocr_text"],
+                    "Binary search halves the sorted list.",
+                )
+                self.assertEqual(
+                    retrieved[0]["visual_description"],
+                    "A diagram shows the binary search process.",
+                )
+                self.assertTrue(frame.embedding)
+                self.assertEqual(frame.description_status, "ready")
+                self.assertEqual(frame.ocr_status, "ready")
+                self.assertEqual(len(embedded_texts), 2)
+                self.assertIn("Binary search halves the sorted list.", embedded_texts[0])
+                self.assertIn("A diagram shows the binary search process.", embedded_texts[0])
+                self.assertFalse(Path(frame.file_path).exists())
             finally:
                 db.close()
                 engine.dispose()
@@ -180,6 +264,11 @@ class RagFrameIndexingTests(unittest.TestCase):
                     concurrent_db.commit()
                 return "A lecture slide"
 
+            frames_root_patch = patch(
+                "app.services.rag_service.settings.FRAMES_DIR",
+                temp_dir,
+            )
+            frames_root_patch.start()
             try:
                 with patch(
                     "app.services.rag_service.describe_educational_frame",
@@ -199,7 +288,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                 self.assertEqual(
                     deserialize_embedding(
                         indexed_frames[0].embedding,
-                        "Existing slide description",
+                        "Visual description: Existing slide description",
                     ),
                     _vector(offset=0),
                 )
@@ -211,7 +300,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                 self.assertEqual(
                     deserialize_embedding(
                         indexed_frames[1].embedding,
-                        "A lecture slide",
+                        "Visual description: A lecture slide",
                     ),
                     _vector(offset=1),
                 )
@@ -221,6 +310,7 @@ class RagFrameIndexingTests(unittest.TestCase):
                     [retained_frame_id, described_frame_id],
                 )
             finally:
+                frames_root_patch.stop()
                 db.close()
                 concurrent_db.close()
                 engine.dispose()

@@ -1,1196 +1,490 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  User, 
-  Mail, 
-  Camera, 
-  Lock, 
-  KeyRound, 
-  ShieldAlert, 
-  Sun, 
-  Moon, 
-  Monitor, 
-  Sparkles, 
-  Clock, 
-  FileText, 
-  Image as ImageIcon, 
-  Video, 
-  Cpu, 
-  Bell, 
-  ShieldCheck, 
-  Trash2, 
-  Save, 
-  CheckCircle2, 
-  AlertCircle, 
-  ChevronDown,
-  Info,
-  Loader2,
-  Eye,
-  EyeOff,
-  Layers,
-  ArrowLeft,
-  LogOut
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft, User, Palette, Globe2, Sparkles, GraduationCap, Video, ScanText,
+  Shield, MonitorSmartphone, Bell, LockKeyhole, HardDrive, HelpCircle, Info,
+  Save, RotateCcw, Camera, Trash2, LogOut, Eye, EyeOff, Download, ChevronRight,
+  CheckCircle2, AlertCircle, Loader2, KeyRound, Menu, X
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { usePreferences } from '../contexts/PreferencesContext';
-import { 
-  updateUserProfile, 
-  updateUserPassword, 
-  fetchUserPreferences, 
-  saveUserPreferences, 
-  clearUserChatHistory 
+import { usePreferences, DEFAULT_PREFERENCES } from '../contexts/PreferencesContext';
+import {
+  updateUserProfile, updateUserPassword, clearUserChatHistory,
+  fetchStorageSummary, exportPersonalData, deleteUserAccount,
+  fetchConversations, deleteConversation, fetchVideos, deleteVideo
 } from '../services/api';
+
+const SECTIONS = [
+  { group: 'GENERAL', items: [
+    { id: 'profile', label: 'Profile', icon: User },
+    { id: 'appearance', label: 'Appearance', icon: Palette },
+    { id: 'language', label: 'Language & Region', icon: Globe2 },
+  ]},
+  { group: 'AI & LEARNING', items: [
+    { id: 'ai', label: 'AI Tutor Preferences', icon: Sparkles },
+    { id: 'learning', label: 'Learning Modes', icon: GraduationCap },
+  ]},
+  { group: 'VIDEO & CONTENT', items: [
+    { id: 'video', label: 'Video Processing', icon: Video },
+    { id: 'ocr', label: 'OCR & Extraction', icon: ScanText },
+  ]},
+  { group: 'ACCOUNT', items: [
+    { id: 'account', label: 'Account & Security', icon: Shield },
+    { id: 'sessions', label: 'Active Sessions', icon: MonitorSmartphone },
+  ]},
+  { group: 'NOTIFICATIONS', items: [
+    { id: 'notifications', label: 'Notification Preferences', icon: Bell },
+  ]},
+  { group: 'PRIVACY & DATA', items: [
+    { id: 'privacy', label: 'Privacy Controls', icon: LockKeyhole },
+    { id: 'storage', label: 'Storage Management', icon: HardDrive },
+  ]},
+  { group: 'SUPPORT', items: [
+    { id: 'support', label: 'Help & Feedback', icon: HelpCircle },
+    { id: 'about', label: 'About LearnLens AI', icon: Info },
+  ]},
+];
+
+function Section({ title, description, children, actions }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-[#121827]">
+      <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">{title}</h2>
+          {description && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{description}</p>}
+        </div>
+        {actions}
+      </div>
+      <div className="p-5">{children}</div>
+    </section>
+  );
+}
+
+function Toggle({ checked, onChange, label, description, disabled = false }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-4 rounded-lg border border-slate-200 px-4 py-3 text-left transition hover:border-indigo-300 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:hover:border-indigo-700"
+    >
+      <span>
+        <span className="block text-sm font-medium text-slate-800 dark:text-slate-100">{label}</span>
+        {description && <span className="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">{description}</span>}
+      </span>
+      <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${checked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'}`}>
+        <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow transition ${checked ? 'left-6' : 'left-1'}`} />
+      </span>
+    </button>
+  );
+}
+
+function OptionCards({ value, onChange, options, columns = 3 }) {
+  return (
+    <div className={`grid gap-2 ${columns === 2 ? 'grid-cols-2' : columns === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-1 sm:grid-cols-3'}`}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          className={`rounded-lg border px-3 py-3 text-left transition ${
+            value === option.value
+              ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500/20 dark:bg-indigo-500/10'
+              : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+          }`}
+        >
+          {option.icon && <option.icon className="mb-2 h-4 w-4 text-indigo-500" />}
+          <span className="block text-sm font-semibold text-slate-800 dark:text-slate-100">{option.label}</span>
+          {option.description && <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{option.description}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes || 0);
+  if (!value) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+  return `${(value / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
+}
 
 export default function SettingsPage({ onSelectTab }) {
   const { user, updateUser, logout } = useAuth();
-  const { preferences, updatePreferences } = usePreferences();
-
-  // ─── 1. Profile Settings State ───
-  const [fullName, setFullName] = useState(user?.full_name || '');
-  const [email, setEmail] = useState(user?.email || '');
-  const [avatarPreview, setAvatarPreview] = useState(null);
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const { preferences, updatePreferences, updateSetting, resetSetting, saving, refreshPreferences } = usePreferences();
+  const [activeSection, setActiveSection] = useState('profile');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [draft, setDraft] = useState({ ...DEFAULT_PREFERENCES, ...preferences });
+  const [toast, setToast] = useState(null);
+  const [globalSaving, setGlobalSaving] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [fullName, setFullName] = useState(user?.full_name || '');
+  const [displayName, setDisplayName] = useState(user?.display_name || '');
+  const [avatarData, setAvatarData] = useState(user?.avatar_data || null);
 
-  // ─── 2. Account Settings State ───
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [passwordSaving, setPasswordSaving] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswordChangeModal, setShowPasswordChangeModal] = useState(false);
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [passwordUpdating, setPasswordUpdating] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmation, setDeleteConfirmation] = useState('');
+  const [deleteSaving, setDeleteSaving] = useState(false);
 
-  // ─── 3. Appearance Settings State ───
-  const [theme, setTheme] = useState(preferences?.theme || 'dark');
-  const [accentColor, setAccentColor] = useState(preferences?.accentColor || 'indigo');
-
-  // ─── 4. AI Preferences State ───
-  const [answerStyle, setAnswerStyle] = useState('academic');
-  const [answerLength, setAnswerLength] = useState('medium');
-  const [showTimestamps, setShowTimestamps] = useState(true);
-  const [showTranscriptEvidence, setShowTranscriptEvidence] = useState(true);
-  const [showVisualEvidence, setShowVisualEvidence] = useState(true);
-
-  // ─── 5. Video Processing Settings State ───
-  const [transcriptPreference, setTranscriptPreference] = useState('hybrid');
-  const [frameInterval, setFrameInterval] = useState('10');
-  const [ocrPreference, setOcrPreference] = useState(true);
-
-  // ─── 6. Notification Settings State ───
-  const [enableNotifications, setEnableNotifications] = useState(true);
-  const [processingCompletionAlerts, setProcessingCompletionAlerts] = useState(true);
-  const [quizReminderAlerts, setQuizReminderAlerts] = useState(false);
-
-  // ─── 7. Privacy Settings State ───
-  const [shareAnonymousAnalytics, setShareAnonymousAnalytics] = useState(false);
-  const [showClearHistoryModal, setShowClearHistoryModal] = useState(false);
-  const [isClearingHistory, setIsClearingHistory] = useState(false);
-
-  // ─── 8. Learning Content Visibility State ───
-  const [showTranscript, setShowTranscript] = useState(true);
-  const [showExtractedFrames, setShowExtractedFrames] = useState(true);
-  const [showOcrText, setShowOcrText] = useState(true);
-  const [showProcessingDetails, setShowProcessingDetails] = useState(true);
-
-  // ─── Loading & Feedback State ───
-  const [loadingInitialSettings, setLoadingInitialSettings] = useState(true);
-  const [savingGlobal, setSavingGlobal] = useState(false);
-  const [toast, setToast] = useState(null);
+  const [storage, setStorage] = useState(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [conversations, setConversations] = useState([]);
+  const [videos, setVideos] = useState([]);
+  const [selectedConversation, setSelectedConversation] = useState('');
+  const [selectedVideo, setSelectedVideo] = useState('');
+  const [privacyBusy, setPrivacyBusy] = useState(false);
 
   const showToast = (type, message) => {
     setToast({ type, message });
-    setTimeout(() => setToast(null), 4000);
+    window.setTimeout(() => setToast(null), 4000);
   };
 
-  // Sync profile when user object changes or updates
   useEffect(() => {
-    if (user) {
-      setFullName(user.full_name || '');
-      setEmail(user.email || '');
-    }
+    setDraft({ ...DEFAULT_PREFERENCES, ...preferences });
+  }, [preferences]);
+
+  useEffect(() => {
+    setFullName(user?.full_name || '');
+    setDisplayName(user?.display_name || '');
+    setAvatarData(user?.avatar_data || null);
   }, [user]);
 
-  // Sync theme when preferences change
   useEffect(() => {
-    if (preferences?.theme) {
-      setTheme(preferences.theme);
+    if (activeSection === 'storage' || activeSection === 'privacy') {
+      setStorageLoading(true);
+      fetchStorageSummary().then(setStorage).catch(() => setStorage(null)).finally(() => setStorageLoading(false));
     }
-    if (preferences?.accentColor) {
-      setAccentColor(preferences.accentColor);
+    if (activeSection === 'privacy') {
+      Promise.all([fetchConversations(), fetchVideos()])
+        .then(([conv, vid]) => { setConversations(conv || []); setVideos(vid || []); })
+        .catch(() => showToast('error', 'Could not load privacy data.'));
     }
-  }, [preferences?.theme, preferences?.accentColor]);
+  }, [activeSection]);
 
-  // Load preferences from database on initial render
-  useEffect(() => {
-    let isMounted = true;
-    async function loadSettings() {
-      try {
-        const pref = await fetchUserPreferences();
-        if (isMounted && pref && typeof pref === 'object' && Object.keys(pref).length > 0) {
-          if (pref.theme) setTheme(pref.theme);
-          if (pref.accentColor) setAccentColor(pref.accentColor);
-          if (pref.answerStyle) setAnswerStyle(pref.answerStyle);
-          if (pref.answerLength) setAnswerLength(pref.answerLength);
-          if (pref.showTimestamps !== undefined) setShowTimestamps(pref.showTimestamps);
-          if (pref.showTranscriptEvidence !== undefined) setShowTranscriptEvidence(pref.showTranscriptEvidence);
-          if (pref.showVisualEvidence !== undefined) setShowVisualEvidence(pref.showVisualEvidence);
-          if (pref.transcriptPreference) setTranscriptPreference(pref.transcriptPreference);
-          if (pref.frameInterval) setFrameInterval(pref.frameInterval);
-          if (pref.ocrPreference !== undefined) setOcrPreference(pref.ocrPreference);
-          if (pref.enableNotifications !== undefined) setEnableNotifications(pref.enableNotifications);
-          if (pref.processingCompletionAlerts !== undefined) setProcessingCompletionAlerts(pref.processingCompletionAlerts);
-          if (pref.quizReminderAlerts !== undefined) setQuizReminderAlerts(pref.quizReminderAlerts);
-          if (pref.shareAnonymousAnalytics !== undefined) setShareAnonymousAnalytics(pref.shareAnonymousAnalytics);
-          if (pref.showTranscript !== undefined) setShowTranscript(pref.showTranscript);
-          if (pref.showExtractedFrames !== undefined) setShowExtractedFrames(pref.showExtractedFrames);
-          if (pref.showOcrText !== undefined) setShowOcrText(pref.showOcrText);
-          if (pref.showProcessingDetails !== undefined) setShowProcessingDetails(pref.showProcessingDetails);
-        }
-      } catch {
-        // Fallback to initial defaults if offline or network issue
-      } finally {
-        if (isMounted) setLoadingInitialSettings(false);
-      }
-    }
-    loadSettings();
-    return () => { isMounted = false; };
-  }, []);
+  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify({ ...DEFAULT_PREFERENCES, ...preferences }), [draft, preferences]);
 
-  const handleAvatarChange = (e) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setAvatarPreview(url);
-      showToast('success', 'Profile image preview updated!');
+  const setDraftValue = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
+
+  const savePreferences = async () => {
+    if (globalSaving) return;
+    setGlobalSaving(true);
+    try {
+      await updatePreferences(draft);
+      showToast('success', 'Settings saved successfully.');
+      await refreshPreferences();
+    } catch (error) {
+      showToast('error', error.message || 'Failed to save settings.');
+    } finally {
+      setGlobalSaving(false);
     }
   };
 
-  // Save Profile Update (Full Name & Email)
-  const handleSaveProfile = async () => {
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      showToast('error', 'Please enter a valid email address.');
-      return;
-    }
-    if (!fullName.trim() || fullName.trim().length < 2) {
-      showToast('error', 'Full name must be at least 2 characters.');
-      return;
-    }
+  const resetCategory = async (keys) => {
+    if (!window.confirm('Reset this settings category to its defaults?')) return;
+    const next = { ...draft };
+    keys.forEach((key) => { next[key] = DEFAULT_PREFERENCES[key]; });
+    setDraft(next);
+  };
 
+  const handleAvatar = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      showToast('error', 'Choose a JPG, PNG or WebP image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('error', 'Profile image must be 5 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => { setAvatarData(reader.result); setProfileDirty(true); };
+    reader.readAsDataURL(file);
+  };
+
+  const saveProfile = async () => {
+    if (!fullName.trim() || fullName.trim().length < 2) return showToast('error', 'Full name must be at least 2 characters.');
     setProfileSaving(true);
     try {
-      const updatedUser = await updateUserProfile({
-        full_name: fullName.trim(),
-        email: email.trim()
-      });
-      updateUser(updatedUser);
-      setIsEditingProfile(false);
-      showToast('success', 'Profile information updated successfully!');
-    } catch (err) {
-      showToast('error', err.message || 'Failed to update profile.');
+      const updated = await updateUserProfile({ full_name: fullName.trim(), display_name: displayName.trim(), avatar_data: avatarData });
+      updateUser(updated);
+      setProfileDirty(false);
+      showToast('success', 'Profile updated successfully.');
+    } catch (error) {
+      showToast('error', error.message || 'Failed to update profile.');
     } finally {
       setProfileSaving(false);
     }
   };
 
-  // Save All Platform Preferences to Database
-  const handleSavePreferences = async (e) => {
-    if (e) e.preventDefault();
-    const intervalSeconds = Number(frameInterval);
-    if (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 120) {
-      showToast('error', 'Frame extraction interval must be a whole number between 1 and 120 seconds.');
-      return;
-    }
-    setSavingGlobal(true);
-
-    const preferencesPayload = {
-      theme,
-      accentColor,
-      answerStyle,
-      answerLength,
-      showTimestamps,
-      showTranscriptEvidence,
-      showVisualEvidence,
-      transcriptPreference,
-      frameInterval: String(intervalSeconds),
-      ocrPreference,
-      enableNotifications,
-      processingCompletionAlerts,
-      quizReminderAlerts,
-      shareAnonymousAnalytics,
-      showTranscript,
-      showExtractedFrames,
-      showOcrText,
-      showProcessingDetails
-    };
-
+  const changePassword = async () => {
+    if (!currentPassword) return showToast('error', 'Enter your current password.');
+    if (newPassword.length < 8) return showToast('error', 'New password must be at least 8 characters.');
+    if (newPassword !== confirmPassword) return showToast('error', 'Password confirmation does not match.');
+    setPasswordSaving(true);
     try {
-      await updatePreferences(preferencesPayload);
-      showToast('success', 'All preferences saved and synced across the app!');
-    } catch (err) {
-      showToast('error', err.message || 'Failed to save preferences.');
+      await updateUserPassword({ current_password: currentPassword, new_password: newPassword });
+      setPasswordOpen(false);
+      setCurrentPassword(''); setNewPassword(''); setConfirmPassword('');
+      showToast('success', 'Password changed successfully.');
+    } catch (error) {
+      showToast('error', error.message || 'Failed to change password.');
     } finally {
-      setSavingGlobal(false);
+      setPasswordSaving(false);
     }
   };
 
-  // Password Update
-  const handlePasswordUpdate = async (e) => {
-    e.preventDefault();
-    if (!currentPassword) {
-      showToast('error', 'Please enter your current password.');
-      return;
-    }
-    if (newPassword.length < 8) {
-      showToast('error', 'New password must be at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      showToast('error', 'New passwords do not match.');
-      return;
-    }
-
-    setPasswordUpdating(true);
+  const deleteAccount = async () => {
+    if (deleteConfirmation.trim().toUpperCase() !== 'DELETE') return showToast('error', 'Type DELETE to confirm.');
+    setDeleteSaving(true);
     try {
-      await updateUserPassword({
-        current_password: currentPassword,
-        new_password: newPassword
-      });
-      setShowPasswordChangeModal(false);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      showToast('success', 'Password updated successfully!');
-    } catch (err) {
-      showToast('error', err.message || 'Failed to update password.');
+      await deleteUserAccount({ password: deletePassword, confirmation: deleteConfirmation });
+      logout();
+    } catch (error) {
+      showToast('error', error.message || 'Failed to delete account.');
     } finally {
-      setPasswordUpdating(false);
+      setDeleteSaving(false);
     }
   };
 
-  // Clear History
-  const handleClearHistory = async () => {
-    setIsClearingHistory(true);
+  const clearHistory = async () => {
+    if (!window.confirm('Clear all AI conversation history? Uploaded videos and transcripts will remain.')) return;
+    setPrivacyBusy(true);
+    try { await clearUserChatHistory(); showToast('success', 'Conversation history cleared.'); }
+    catch (error) { showToast('error', error.message || 'Failed to clear history.'); }
+    finally { setPrivacyBusy(false); }
+  };
+
+  const clearSelectedConversation = async () => {
+    if (!selectedConversation) return showToast('error', 'Select a conversation first.');
+    if (!window.confirm('Delete this selected conversation?')) return;
+    setPrivacyBusy(true);
+    try { await deleteConversation(Number(selectedConversation)); setConversations((items) => items.filter((item) => item.id !== Number(selectedConversation))); setSelectedConversation(''); showToast('success', 'Conversation deleted.'); }
+    catch (error) { showToast('error', error.message || 'Failed to delete conversation.'); }
+    finally { setPrivacyBusy(false); }
+  };
+
+  const deleteSelectedVideo = async () => {
+    if (!selectedVideo) return showToast('error', 'Select a video first.');
+    if (!window.confirm('Delete this video and its transcripts, frames and embeddings?')) return;
+    setPrivacyBusy(true);
+    try { await deleteVideo(Number(selectedVideo)); setVideos((items) => items.filter((item) => item.id !== Number(selectedVideo))); setSelectedVideo(''); showToast('success', 'Video and associated data deleted.'); }
+    catch (error) { showToast('error', error.message || 'Failed to delete video.'); }
+    finally { setPrivacyBusy(false); }
+  };
+
+  const exportData = async () => {
     try {
-      await clearUserChatHistory();
-      setShowClearHistoryModal(false);
-      showToast('success', 'Chat and question history successfully cleared from the database.');
-    } catch (err) {
-      showToast('error', err.message || 'Failed to clear chat history.');
-    } finally {
-      setIsClearingHistory(false);
+      const blob = await exportPersonalData();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `learnlens-data-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast('success', 'Personal data exported.');
+    } catch (error) {
+      showToast('error', error.message || 'Failed to export data.');
     }
   };
 
-  const userInitials = fullName
-    ? fullName
-        .split(' ')
-        .map((w) => w[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : 'U';
+  const applyAppearance = async (key, value) => {
+    setDraftValue(key, value);
+    try { await updateSetting(key, value); } catch (error) { showToast('error', error.message || 'Failed to save appearance setting.'); }
+  };
 
-  if (loadingInitialSettings) {
-    return (
-      <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center min-h-[60vh] gap-3">
-        <Loader2 className="w-8 h-8 animate-spin text-indigo-500" />
-        <p className="text-sm font-medium">Loading saved user settings from database…</p>
-      </div>
-    );
-  }
+  const passwordScore = [
+    newPassword.length >= 8,
+    /[A-Z]/.test(newPassword),
+    /[a-z]/.test(newPassword),
+    /\d/.test(newPassword),
+  ].filter(Boolean).length;
 
-  return (
-    <div className="p-3.5 sm:p-4 md:p-6 space-y-5 md:space-y-6 max-w-5xl mx-auto overflow-x-hidden">
-      {/* ─── Page Header ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
-        <div className="flex items-center gap-3">
-          {onSelectTab && (
-            <button
-              type="button"
-              onClick={() => onSelectTab('dashboard')}
-              aria-label="Back to Home"
-              className="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition cursor-pointer shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-          )}
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Settings &amp; Preferences
-            </h1>
-            <p className="text-slate-400 text-xs sm:text-sm mt-1">
-              Personalize your AI learning experience, video processing and account preferences.
-            </p>
-          </div>
-        </div>
+  const initials = (fullName || user?.email || 'U').trim().split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
-        {/* Global Save Button */}
-        <button
-          onClick={handleSavePreferences}
-          disabled={savingGlobal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-sm transition duration-150 cursor-pointer disabled:opacity-50 shrink-0"
-        >
-          {savingGlobal ? (
-            <Loader2 className="w-4 h-4 animate-spin text-white" />
-          ) : (
-            <Save className="w-4 h-4" />
-          )}
-          <span>{savingGlobal ? 'Saving to Database…' : 'Save Changes'}</span>
-        </button>
-      </div>
-
-      {/* ─── Floating Toast Notification ─── */}
-      {toast && (
-        <div className="fixed top-20 right-6 z-50 animate-in fade-in slide-in-from-top-3 duration-200">
-          <div className={`flex items-center gap-3 px-4 py-3 rounded-2xl shadow-2xl border text-sm font-medium ${
-            toast.type === 'success'
-              ? 'bg-[#0f172a] border-emerald-500/40 text-emerald-300 shadow-emerald-950/40'
-              : 'bg-[#0f172a] border-rose-500/40 text-rose-300 shadow-rose-950/40'
-          }`}>
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-            ) : (
-              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-            )}
-            <span>{toast.message}</span>
-          </div>
-        </div>
-      )}
-
-      {/* ─── Compact Section Navigation ─── */}
-      <nav aria-label="Settings sections" className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {[
-          { id: 'settings-profile', label: 'Profile' },
-          { id: 'settings-account', label: 'Account' },
-          { id: 'settings-appearance', label: 'Appearance' },
-          { id: 'settings-ai', label: 'AI Tutor' },
-          { id: 'settings-video', label: 'Video Processing' },
-          { id: 'settings-notifications', label: 'Notifications' },
-          { id: 'settings-visibility', label: 'Content Visibility' },
-          { id: 'settings-privacy', label: 'Privacy & Data' }
-        ].map((sec) => (
-          <button
-            key={sec.id}
-            type="button"
-            onClick={() => document.getElementById(sec.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            className="px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-[#121827] text-slate-300 hover:text-white border border-slate-800/80 hover:border-indigo-500/40 hover:bg-[#151c30] transition cursor-pointer"
+  const renderContent = () => {
+    switch (activeSection) {
+      case 'profile':
+        return (
+          <Section title="Profile" description="Manage the identity shown with your LearnLens AI account."
+            actions={profileDirty && <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400"><span className="h-2 w-2 rounded-full bg-amber-500" /> Unsaved changes</span>}
           >
-            {sec.label}
-          </button>
-        ))}
-      </nav>
-
-      {/* ─── Section 1: Profile Settings ─── */}
-      <section id="settings-profile" className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800/60">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
-              <User className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-white">Profile Settings</h2>
-              <p className="text-xs text-slate-400">Manage your user profile and database identity</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {isEditingProfile && (
-              <button
-                type="button"
-                onClick={handleSaveProfile}
-                disabled={profileSaving}
-                className="text-xs sm:text-sm font-semibold text-white px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 transition cursor-pointer flex items-center gap-1.5"
-              >
-                {profileSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                <span>Save Profile</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (isEditingProfile) {
-                  // Reset back to original
-                  setFullName(user?.full_name || '');
-                  setEmail(user?.email || '');
-                }
-                setIsEditingProfile(!isEditingProfile);
-              }}
-              className="text-xs sm:text-sm font-semibold text-indigo-400 hover:text-indigo-300 transition cursor-pointer px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/20"
-            >
-              {isEditingProfile ? 'Cancel' : 'Edit Profile'}
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-          {/* Avatar Upload */}
-          <div className="md:col-span-4 flex flex-col items-center sm:items-start gap-3">
-            <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-              Profile Picture
-            </label>
-            <div className="relative group cursor-pointer">
-              <div className="w-24 h-24 rounded-2xl overflow-hidden bg-gradient-to-tr from-purple-600 via-indigo-600 to-blue-600 flex items-center justify-center text-white text-2xl font-bold shadow-xl shadow-indigo-950/60 border-2 border-indigo-500/30">
-                {avatarPreview ? (
-                  <img src={avatarPreview} alt="Avatar" className="w-full h-full object-cover" />
-                ) : (
-                  userInitials
-                )}
+            <div className="grid gap-6 md:grid-cols-[160px_minmax(0,1fr)]">
+              <div>
+                <div className="mx-auto flex h-28 w-28 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-indigo-600 text-2xl font-bold text-white md:mx-0 dark:border-slate-700">
+                  {avatarData ? <img src={avatarData} alt="Profile" className="h-full w-full object-cover" /> : initials}
+                </div>
+                <div className="mt-3 flex items-center justify-center gap-2 md:justify-start">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+                    <Camera className="h-3.5 w-3.5" /> Change
+                    <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleAvatar} className="hidden" />
+                  </label>
+                  {avatarData && <button type="button" onClick={() => { setAvatarData(null); setProfileDirty(true); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><Trash2 className="h-4 w-4" /></button>}
+                </div>
+                <p className="mt-2 text-center text-[11px] text-slate-500 md:text-left">JPG, PNG or WebP · 5 MB max</p>
               </div>
-              <label 
-                htmlFor="avatar-upload"
-                className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex flex-col items-center justify-center text-white text-xs gap-1 cursor-pointer"
-              >
-                <Camera className="w-5 h-5" />
-                <span>Upload</span>
-              </label>
-              <input 
-                id="avatar-upload" 
-                type="file" 
-                accept="image/*" 
-                onChange={handleAvatarChange} 
-                className="hidden" 
-              />
-            </div>
-            <p className="text-[11px] text-slate-500">JPG, PNG or GIF up to 5MB</p>
-          </div>
-
-          {/* Name & Email Fields */}
-          <div className="md:col-span-8 space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                Full Name
-              </label>
-              <div className="relative">
-                <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                <input
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  disabled={!isEditingProfile}
-                  className={`w-full pl-10 pr-4 py-2.5 bg-[#12182b] border rounded-xl text-sm text-slate-200 placeholder-slate-500 focus:outline-none transition-all ${
-                    isEditingProfile 
-                      ? 'border-indigo-500/60 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 shadow-inner' 
-                      : 'border-slate-800 opacity-70 cursor-not-allowed'
-                  }`}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                Email Address
-              </label>
-              <div className="relative">
-                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  disabled={!isEditingProfile}
-                  className={`w-full pl-10 pr-4 py-2.5 bg-[#12182b] border rounded-xl text-sm text-slate-200 placeholder-slate-500 focus:outline-none transition-all ${
-                    isEditingProfile 
-                      ? 'border-indigo-500/60 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 shadow-inner' 
-                      : 'border-slate-800 opacity-70 cursor-not-allowed'
-                  }`}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 2: Account Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-            <KeyRound className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Account Settings</h2>
-            <p className="text-xs text-slate-400">Security credentials and subscription state</p>
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          {/* Change Password Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-200">Account Password</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Protected with PBKDF2-HMAC-SHA256 (260k rounds)</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowPasswordChangeModal(true)}
-              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-200 transition cursor-pointer self-start sm:self-auto"
-            >
-              Change Password
-            </button>
-          </div>
-
-          {/* Account Information */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 p-4 rounded-xl bg-[#12182b]/60 border border-slate-800/60 text-xs">
-            <div>
-              <span className="text-slate-500 block uppercase font-medium">Account Role</span>
-              <span className="text-slate-200 font-semibold text-sm">Student (Verified)</span>
-            </div>
-            <div>
-              <span className="text-slate-500 block uppercase font-medium">Authentication Type</span>
-              <span className="text-slate-200 font-semibold text-sm">JWT Bearer Token</span>
-            </div>
-            <div>
-              <span className="text-slate-500 block uppercase font-medium">Database Status</span>
-              <span className="text-emerald-400 font-semibold text-sm flex items-center gap-1.5 mt-0.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                Active PostgreSQL Sync
-              </span>
-            </div>
-          </div>
-
-          {/* Danger Zone: Log Out & Delete Account */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-200">Sign Out</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Log out of your LearnLens AI session on this device
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={logout}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-200 transition cursor-pointer self-start sm:self-auto min-h-[40px]"
-            >
-              <LogOut className="w-4 h-4 text-slate-400" />
-              <span>Log Out</span>
-            </button>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-rose-500/5 border border-rose-500/20">
-            <div>
-              <h3 className="text-sm font-semibold text-rose-400">Delete Account</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Permanently purge your account, lecture indices, and quizzes
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowDeleteModal(true)}
-              className="px-4 py-2 rounded-xl bg-rose-600/10 hover:bg-rose-600/20 border border-rose-500/30 text-xs sm:text-sm font-semibold text-rose-300 transition cursor-pointer self-start sm:self-auto"
-            >
-              Delete Account
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 3: Appearance Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-            <Monitor className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Appearance Settings</h2>
-            <p className="text-xs text-slate-400">Theme mode and canvas visual styling</p>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          {/* Theme Mode Selector */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-3">
-              Theme Mode
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {[
-                { id: 'dark', label: 'Dark Navy', icon: Moon, desc: 'Optimized for high contrast' },
-                { id: 'light', label: 'Light Mode', icon: Sun, desc: 'High daylight readability' },
-                { id: 'system', label: 'System Sync', icon: Monitor, desc: 'Auto match device' }
-              ].map((item) => {
-                const Icon = item.icon;
-                const isSelected = theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setTheme(item.id);
-                      updatePreferences({ theme: item.id });
-                    }}
-                    className={`flex flex-col items-center sm:items-start p-4 rounded-xl border text-left transition cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#EEF2FF] dark:bg-indigo-600/15 border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white shadow-sm dark:shadow-md dark:shadow-indigo-600/20'
-                        : 'bg-[#F8FAFC] dark:bg-[#12182b] border-[#E2E8F0] dark:border-slate-800 hover:border-[#CBD5E1] dark:hover:border-slate-700 text-[#475569] dark:text-slate-400'
-                    }`}
-                  >
-                    <Icon className={`w-5 h-5 mb-2 ${isSelected ? 'text-[#2563EB] dark:text-indigo-400' : 'text-[#64748B] dark:text-slate-500'}`} />
-                    <span className="text-xs sm:text-sm font-semibold">{item.label}</span>
-                    <span className="text-[10px] text-slate-500 hidden sm:inline mt-0.5">{item.desc}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Accent Color Palette */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-3">
-              Accent Glow Color
-            </label>
-            <div className="flex gap-4">
-              {[
-                { id: 'indigo', name: 'Royal Indigo', class: 'bg-indigo-600 ring-indigo-400' },
-                { id: 'purple', name: 'Cosmic Purple', class: 'bg-purple-600 ring-purple-400' },
-                { id: 'blue', name: 'Electric Blue', class: 'bg-blue-600 ring-blue-400' }
-              ].map((acc) => (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => setAccentColor(acc.id)}
-                  className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer transition ${
-                    accentColor === acc.id
-                      ? 'bg-[#EEF2FF] dark:bg-[#12182b] border-[#2563EB] dark:border-indigo-500 text-[#172033] dark:text-white'
-                      : 'bg-[#F8FAFC] dark:bg-[#12182b]/60 border-[#E2E8F0] dark:border-slate-800 text-[#475569] dark:text-slate-400 hover:border-[#CBD5E1] dark:hover:border-slate-700'
-                  }`}
-                >
-                  <span className={`w-3.5 h-3.5 rounded-full ${acc.class} ring-2 ring-offset-2 ring-offset-[#0d1222]`} />
-                  <span>{acc.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 4: AI Preferences ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">AI Tutor & RAG Preferences</h2>
-            <p className="text-xs text-slate-400">Fine-tune the reasoning behavior of Groq-powered RAG</p>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Preferred Answer Style */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                Preferred Answer Style
-              </label>
-              <div className="relative">
-                <select
-                  value={answerStyle}
-                  onChange={(e) => setAnswerStyle(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer"
-                >
-                  <option value="academic">Academic / Rigorous (Recommended for exams)</option>
-                  <option value="conversational">Conversational (Friendly, simplified)</option>
-                  <option value="exam_focused">Bullet Points & Formula Focused</option>
-                </select>
-                <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
-              </div>
-            </div>
-
-            {/* Answer Length */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                Answer Length
-              </label>
-              <div className="relative">
-                <select
-                  value={answerLength}
-                  onChange={(e) => setAnswerLength(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer"
-                >
-                  <option value="short">Short (Quick answers under 2 sentences)</option>
-                  <option value="medium">Medium (Standard conceptual breakdown)</option>
-                  <option value="detailed">Detailed (Comprehensive line-by-line depth)</option>
-                </select>
-                <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
-              </div>
-            </div>
-          </div>
-
-          {/* Toggle Switches */}
-          <div className="space-y-3 pt-2">
-            {[
-              {
-                id: 'timestamps',
-                label: 'Display Timestamps in AI Answers',
-                desc: 'Include clickable [MM:SS] player seek chips on every claim',
-                icon: Clock,
-                checked: showTimestamps,
-                setter: setShowTimestamps
-              },
-              {
-                id: 'transcript',
-                label: 'Show Transcript Evidence Quotes',
-                desc: 'Display exact verbatim quotes pulled from the speaker audio',
-                icon: FileText,
-                checked: showTranscriptEvidence,
-                setter: setShowTranscriptEvidence
-              },
-              {
-                id: 'visual',
-                label: 'Show Visual Slide Evidence',
-                desc: 'Embed matching video frames / whiteboard screenshots alongside answers',
-                icon: ImageIcon,
-                checked: showVisualEvidence,
-                setter: setShowVisualEvidence
-              }
-            ].map((toggle) => {
-              const Icon = toggle.icon;
-              return (
-                <div 
-                  key={toggle.id}
-                  className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-400">
-                      <Icon className="w-4 h-4 text-indigo-400" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs sm:text-sm font-semibold text-slate-200">{toggle.label}</h4>
-                      <p className="text-[11px] text-slate-500">{toggle.desc}</p>
-                    </div>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={toggle.checked} 
-                      onChange={(e) => toggle.setter(e.target.checked)}
-                      className="sr-only peer" 
-                    />
-                    <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
+              <div className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">Full name
+                    <input value={fullName} onChange={(e) => { setFullName(e.target.value); setProfileDirty(true); }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-[#0d121f] dark:text-white" />
+                  </label>
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">Display name
+                    <input value={displayName} onChange={(e) => { setDisplayName(e.target.value); setProfileDirty(true); }} placeholder={fullName || 'Optional'} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-[#0d121f] dark:text-white" />
                   </label>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 5: Video Processing Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-            <Video className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Video Processing & Ingestion</h2>
-            <p className="text-xs text-slate-400">Configure FFmpeg frame sampling rates and speech extraction</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-          {/* Transcript Pipeline Preference */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-              Transcript Source Preference
-            </label>
-            <div className="relative">
-              <select
-                value={transcriptPreference}
-                onChange={(e) => setTranscriptPreference(e.target.value)}
-                className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer"
-              >
-                <option value="hybrid">Hybrid (YouTube captions preferred, Whisper fallback)</option>
-                <option value="youtube_captions">Official Subtitles Only</option>
-                <option value="whisper_cloud">Cloud Whisper Audio Transcription Only</option>
-              </select>
-              <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* Frame Extraction Interval */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-              Slide Extraction Interval
-            </label>
-            <div className="relative">
-              <input
-                type="number"
-                min="1"
-                max="120"
-                step="1"
-                value={frameInterval}
-                onChange={(e) => setFrameInterval(e.target.value)}
-                aria-label="Slide extraction interval in seconds"
-                className="w-full px-4 py-2.5 bg-[#12182b] border border-slate-800 rounded-xl text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
-              />
-              <p className="text-[11px] text-slate-500 mt-1.5">
-                Use any whole-second interval from 1 to 120. Every 5 seconds produces about 240 frames for a 20-minute video.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 6: Notification Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-            <Bell className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Notification Settings</h2>
-            <p className="text-xs text-slate-400">Alert preferences for asynchronous background tasks</p>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h4 className="text-xs sm:text-sm font-semibold text-slate-200">Enable In-App Notifications</h4>
-              <p className="text-[11px] text-slate-500">Show notification bell badges for ready study notes</p>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input 
-                type="checkbox" 
-                checked={enableNotifications} 
-                onChange={(e) => setEnableNotifications(e.target.checked)}
-                className="sr-only peer" 
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h4 className="text-xs sm:text-sm font-semibold text-slate-200">Video Processing Completion Alerts</h4>
-              <p className="text-[11px] text-slate-500">Notify immediately when a video finishes indexing</p>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input 
-                type="checkbox" 
-                checked={processingCompletionAlerts} 
-                onChange={(e) => setProcessingCompletionAlerts(e.target.checked)}
-                className="sr-only peer" 
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h4 className="text-xs sm:text-sm font-semibold text-slate-200">Quiz Preparation Prompts</h4>
-              <p className="text-[11px] text-slate-500">Encourage knowledge checks after watching 10+ minutes</p>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input 
-                type="checkbox" 
-                checked={quizReminderAlerts} 
-                onChange={(e) => setQuizReminderAlerts(e.target.checked)}
-                className="sr-only peer" 
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
-            </label>
-          </div>
-        </div>
-      </section>
-
-      {/* ─── Section 7: Learning Content Visibility ─── */}
-      <section id="settings-visibility" className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
-            <Layers className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Learning Content Visibility</h2>
-            <p className="text-xs text-slate-400">Control which content sections appear on the dashboard video panel</p>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          {[
-            {
-              id: 'vis-transcript',
-              label: 'Show Transcript',
-              desc: 'Display the full clickable transcript below the video player',
-              icon: FileText,
-              checked: showTranscript,
-              setter: setShowTranscript
-            },
-            {
-              id: 'vis-frames',
-              label: 'Show Extracted Frames',
-              desc: 'Display the visual frames gallery captured from the lecture video',
-              icon: ImageIcon,
-              checked: showExtractedFrames,
-              setter: setShowExtractedFrames
-            },
-            {
-              id: 'vis-processing',
-              label: 'Show Processing Details',
-              desc: 'Display video status badges, duration, transcript availability, and frame count',
-              icon: Info,
-              checked: showProcessingDetails,
-              setter: setShowProcessingDetails
-            }
-          ].map((toggle) => {
-            const Icon = toggle.icon;
-            return (
-              <div 
-                key={toggle.id}
-                className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-400">
-                    <Icon className="w-4 h-4 text-cyan-400" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs sm:text-sm font-semibold text-slate-200">{toggle.label}</h4>
-                    <p className="text-[11px] text-slate-500">{toggle.desc}</p>
-                  </div>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    checked={toggle.checked} 
-                    onChange={(e) => toggle.setter(e.target.checked)}
-                    className="sr-only peer" 
-                  />
-                  <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Email address
+                  <input value={user?.email || ''} disabled className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400" />
                 </label>
+                <p className="text-xs text-slate-500">Account created {user?.created_at ? new Date(user.created_at).toLocaleDateString() : '—'}</p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={saveProfile} disabled={!profileDirty || profileSaving} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"><Save className="h-4 w-4" /> {profileSaving ? 'Saving…' : 'Save profile'}</button>
+                  {profileDirty && <button type="button" onClick={() => { setFullName(user?.full_name || ''); setDisplayName(user?.display_name || ''); setAvatarData(user?.avatar_data || null); setProfileDirty(false); }} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 dark:border-slate-700 dark:text-slate-300">Cancel</button>}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* ─── Section 8: Privacy Settings ─── */}
-      <section className="bg-[#0d1222]/90 border border-slate-800/80 rounded-2xl p-6 sm:p-7 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-800/60">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-white">Privacy & Data Governance</h2>
-            <p className="text-xs text-slate-400">Control data retention, telemetry, and search histories</p>
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          {/* Telemetry Switch */}
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h4 className="text-xs sm:text-sm font-semibold text-slate-200">Share Anonymous Retrieval Telemetry</h4>
-              <p className="text-[11px] text-slate-500">Help improve cosine similarity ranking without sharing lecture text</p>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input 
-                type="checkbox" 
-                checked={shareAnonymousAnalytics} 
-                onChange={(e) => setShareAnonymousAnalytics(e.target.checked)}
-                className="sr-only peer" 
-              />
-              <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
-            </label>
-          </div>
-
-          {/* Clear History Button */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-[#12182b] border border-slate-800/80">
-            <div>
-              <h4 className="text-sm font-semibold text-slate-200">Clear Conversation & Question History</h4>
-              <p className="text-xs text-slate-400 mt-0.5">Wipes all stored Q&A exchanges across your active video lectures</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowClearHistoryModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-200 transition cursor-pointer self-start sm:self-auto"
+          </Section>
+        );
+      case 'appearance':
+        return (
+          <div className="space-y-4">
+            <Section title="Theme" description="Choose how LearnLens AI appears across every page."
+              actions={<button type="button" onClick={() => resetCategory(['theme','accentColor','fontSize','density','sidebarPreference','reduceAnimations'])} className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400"><RotateCcw className="mr-1 inline h-3.5 w-3.5" /> Reset</button>}
             >
-              <Trash2 className="w-4 h-4 text-slate-400" />
-              <span>Clear History</span>
-            </button>
+              <OptionCards value={draft.theme} onChange={(value) => applyAppearance('theme', value)} columns={3} options={[{value:'light',label:'Light',description:'Bright interface'}, {value:'dark',label:'Dark',description:'Low-light interface'}, {value:'system',label:'System',description:'Follow device'}]} />
+              <div className="mt-5">
+                <p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Accent colour</p>
+                <OptionCards value={draft.accentColor} onChange={(value) => applyAppearance('accentColor', value)} columns={4} options={[{value:'indigo',label:'Royal Indigo'}, {value:'purple',label:'Cosmic Purple'}, {value:'blue',label:'Electric Blue'}, {value:'emerald',label:'Emerald Green'}]} />
+              </div>
+            </Section>
+            <Section title="Interface">
+              <div className="grid gap-5 sm:grid-cols-2">
+                <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Font size</p><OptionCards value={draft.fontSize || 'medium'} onChange={(value) => applyAppearance('fontSize', value)} columns={3} options={[{value:'small',label:'Small'}, {value:'medium',label:'Medium'}, {value:'large',label:'Large'}]} /></div>
+                <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Interface density</p><OptionCards value={draft.density || 'comfortable'} onChange={(value) => applyAppearance('density', value)} columns={2} options={[{value:'comfortable',label:'Comfortable'}, {value:'compact',label:'Compact'}]} /></div>
+              </div>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                <Toggle checked={draft.reduceAnimations || false} onChange={(value) => applyAppearance('reduceAnimations', value)} label="Reduce animations" description="Minimize interface motion" />
+                <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Sidebar preference</p><OptionCards value={draft.sidebarPreference || 'expanded'} onChange={(value) => applyAppearance('sidebarPreference', value)} columns={2} options={[{value:'expanded',label:'Expanded'}, {value:'collapsed',label:'Collapsed'}]} /></div>
+              </div>
+            </Section>
           </div>
+        );
+      case 'language':
+        return <Section title="Language & Region" description="Configure the default language used for AI responses."><div className="max-w-xl"><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">AI response language</p><OptionCards value={draft.language || 'automatic'} onChange={(value) => setDraftValue('language', value)} columns={3} options={[{value:'automatic',label:'Automatic'}, {value:'english',label:'English'}, {value:'tamil',label:'Tamil'}]} /></div><div className="mt-5 flex justify-end"><button type="button" onClick={savePreferences} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"><Save className="h-4 w-4" /> Save language</button></div></Section>;
+      case 'ai':
+      case 'learning':
+        return (
+          <div className="space-y-4">
+            {activeSection === 'learning' ? (
+              <Section title="Learning Modes" description="Choose how the AI approaches a question.">
+                <OptionCards value={draft.learningMode || 'study'} onChange={(value) => setDraftValue('learningMode', value)} columns={2} options={[
+                  {value:'study',label:'Study Mode',description:'Detailed explanations and exam takeaways'},
+                  {value:'quick',label:'Quick Learning',description:'Concise essentials'},
+                  {value:'deep',label:'Deep Learning',description:'Step-by-step reasoning and examples'},
+                  {value:'coding',label:'Coding Assistant',description:'Code, debugging and technical guidance'},
+                ]} />
+              </Section>
+            ) : (
+              <>
+                <Section title="Response Style" description="Control the tone and depth of AI answers."
+                  actions={<button type="button" onClick={() => resetCategory(['answerStyle','answerLength','language','responseFormat','includeExamples','includeCodeExamples','explainTechnicalTerms','showTimestamps','showTranscriptEvidence','showVisualEvidence'])} className="text-xs font-semibold text-slate-500"><RotateCcw className="mr-1 inline h-3.5 w-3.5" /> Reset</button>}
+                >
+                  <div className="grid gap-5 lg:grid-cols-2">
+                    <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Answer style</p><OptionCards value={draft.answerStyle || 'academic'} onChange={(value) => setDraftValue('answerStyle', value)} columns={2} options={[{value:'simple',label:'Simple'}, {value:'academic',label:'Academic'}, {value:'beginner',label:'Beginner Friendly'}, {value:'technical',label:'Detailed Technical'}, {value:'exam',label:'Exam Oriented'}]} /></div>
+                    <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Answer length</p><OptionCards value={draft.answerLength || 'medium'} onChange={(value) => setDraftValue('answerLength', value)} columns={3} options={[{value:'short',label:'Short'}, {value:'medium',label:'Medium'}, {value:'detailed',label:'Detailed'}]} /></div>
+                  </div>
+                  <div className="mt-5 grid gap-5 lg:grid-cols-2">
+                    <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Response format</p><OptionCards value={draft.responseFormat || 'paragraphs'} onChange={(value) => setDraftValue('responseFormat', value)} columns={3} options={[{value:'paragraphs',label:'Paragraphs'}, {value:'bullets',label:'Bullet Points'}, {value:'structured',label:'Structured'}]} /></div>
+                    <div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Response language</p><OptionCards value={draft.language || 'automatic'} onChange={(value) => setDraftValue('language', value)} columns={3} options={[{value:'automatic',label:'Automatic'}, {value:'english',label:'English'}, {value:'tamil',label:'Tamil'}]} /></div>
+                  </div>
+                </Section>
+                <Section title="Content & Evidence">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Toggle checked={draft.includeExamples ?? true} onChange={(value) => setDraftValue('includeExamples', value)} label="Include examples" />
+                    <Toggle checked={draft.includeCodeExamples ?? false} onChange={(value) => setDraftValue('includeCodeExamples', value)} label="Include code examples" />
+                    <Toggle checked={draft.explainTechnicalTerms ?? true} onChange={(value) => setDraftValue('explainTechnicalTerms', value)} label="Explain technical terms" />
+                    <Toggle checked={draft.showTimestamps ?? true} onChange={(value) => setDraftValue('showTimestamps', value)} label="Show clickable timestamps" />
+                    <Toggle checked={draft.showTranscriptEvidence ?? true} onChange={(value) => setDraftValue('showTranscriptEvidence', value)} label="Show transcript evidence" />
+                    <Toggle checked={draft.showVisualEvidence ?? true} onChange={(value) => setDraftValue('showVisualEvidence', value)} label="Show visual slide evidence" />
+                  </div>
+                </Section>
+              </>
+            )}
+            <div className="flex items-center justify-end gap-3">
+              {dirty && <span className="text-xs font-medium text-amber-600 dark:text-amber-400">Unsaved changes</span>}
+              <button type="button" onClick={savePreferences} disabled={globalSaving || saving} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Save className="h-4 w-4" /> {globalSaving ? 'Saving…' : 'Save Changes'}</button>
+            </div>
+          </div>
+        );
+      case 'video':
+        return <Section title="Video Processing" description="These settings apply to future uploads and YouTube processing jobs."
+          actions={<button type="button" onClick={() => resetCategory(['transcriptPreference','frameInterval','audioTranscription','autoLanguageDetection'])} className="text-xs font-semibold text-slate-500"><RotateCcw className="mr-1 inline h-3.5 w-3.5" /> Reset</button>}
+        ><div className="grid gap-5 lg:grid-cols-2"><div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Transcript source</p><OptionCards value={draft.transcriptPreference || 'hybrid'} onChange={(value) => setDraftValue('transcriptPreference', value)} columns={3} options={[{value:'captions',label:'YouTube Captions'}, {value:'whisper',label:'Whisper'}, {value:'hybrid',label:'Hybrid'}]} /></div><div><p className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">Frame interval</p><OptionCards value={String(draft.frameInterval || 10)} onChange={(value) => setDraftValue('frameInterval', value)} columns={5} options={[5,10,15,30,60].map((n) => ({value:String(n),label:`${n}s`}))} /></div></div><div className="mt-5 grid gap-3 sm:grid-cols-2"><Toggle checked={draft.audioTranscription ?? true} onChange={(value) => setDraftValue('audioTranscription', value)} label="Audio transcription" /><Toggle checked={draft.autoLanguageDetection ?? true} onChange={(value) => setDraftValue('autoLanguageDetection', value)} label="Automatic language detection" /></div><div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900"><p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Frame extraction estimate</p><div className="mt-3 grid grid-cols-3 gap-2">{[5,10,30].map((interval) => <div key={interval} className="text-center"><strong className="block text-lg text-indigo-600">{Math.floor((20 * 60) / interval)}</strong><span className="text-xs text-slate-500">{interval}-second interval</span></div>)}</div><p className="mt-3 text-[11px] text-slate-500">Estimate for a 20-minute video. Selected interval: {draft.frameInterval || 10}s ({Math.floor((20 * 60) / Number(draft.frameInterval || 10))} frames).</p></div><div className="mt-5 flex justify-end"><button type="button" onClick={savePreferences} disabled={globalSaving} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"><Save className="h-4 w-4" /> Save processing settings</button></div></Section>;
+      case 'ocr':
+        return <Section title="OCR & Extraction" description="OCR and visual extraction settings supported by the existing processing pipeline."><div className="grid gap-3 sm:grid-cols-2"><Toggle checked={draft.ocrPreference ?? true} onChange={(value) => setDraftValue('ocrPreference', value)} label="Enable OCR" /><Toggle checked={draft.slideTextExtraction ?? true} onChange={(value) => setDraftValue('slideTextExtraction', value)} label="Extract slide text" /><Toggle checked={draft.diagramDetection ?? true} onChange={(value) => setDraftValue('diagramDetection', value)} label="Detect diagrams" /><Toggle checked={draft.codeDetection ?? true} onChange={(value) => setDraftValue('codeDetection', value)} label="Detect code snippets" /></div><p className="mt-4 text-xs text-slate-500">Extraction preferences are saved for future jobs. The existing frame processing pipeline remains responsible for OCR and visual analysis.</p><div className="mt-5 flex justify-end"><button type="button" onClick={savePreferences} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"><Save className="h-4 w-4" /> Save extraction settings</button></div></Section>;
+      case 'account':
+        return <div className="space-y-4"><Section title="Password" description="Change the password used to sign in."><button type="button" onClick={() => setPasswordOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"><KeyRound className="h-4 w-4" /> Change password</button></Section><Section title="Sign out"><div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm text-slate-500">Sign out of LearnLens AI on this device.</p><button type="button" onClick={logout} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"><LogOut className="h-4 w-4" /> Sign out</button></div></Section><Section title="Delete account" description="Permanently delete this account and associated application data."><button type="button" onClick={() => setDeleteOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-600 dark:border-rose-900 dark:text-rose-400"><Trash2 className="h-4 w-4" /> Delete account</button></Section></div>;
+      case 'sessions':
+        return <Section title="Active Sessions" description="Current authentication session"><div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-3"><div className="rounded-lg bg-emerald-50 p-2 text-emerald-600 dark:bg-emerald-500/10"><MonitorSmartphone className="h-5 w-5" /></div><div><p className="text-sm font-semibold text-slate-800 dark:text-white">This device</p><p className="text-xs text-slate-500">JWT authentication · active now</p></div></div></div><p className="mt-4 text-xs text-slate-500">The application uses stateless JWT sessions and does not maintain a server-side session registry. Sign-out from all devices is therefore unavailable.</p></Section>;
+      case 'notifications':
+        return <div className="space-y-4"><Section title="Notification Events" description="Choose which events should create notifications."
+          actions={<button type="button" onClick={() => resetCategory(['processingCompleted','processingFailed','notesGenerated','quizCompleted','aiTaskCompleted','aiTaskFailed','securityAlerts'])} className="text-xs font-semibold text-slate-500"><RotateCcw className="mr-1 inline h-3.5 w-3.5" /> Reset</button>}
+        ><div className="grid gap-3 sm:grid-cols-2">{[['processingCompleted','Video processing completed'],['processingFailed','Video processing failed'],['notesGenerated','Study notes generated'],['quizCompleted','Quiz generation completed'],['aiTaskCompleted','AI task completed'],['aiTaskFailed','AI task failed'],['securityAlerts','Account security alerts']].map(([key,label]) => <Toggle key={key} checked={draft[key] ?? (key === 'securityAlerts' || key === 'processingCompleted')} onChange={(value) => setDraftValue(key, value)} label={label} />)}</div></Section><Section title="Channels"><div className="space-y-3"><Toggle checked={draft.inAppNotifications ?? true} onChange={(value) => setDraftValue('inAppNotifications', value)} label="In-app notifications" description="Available for application events" /><Toggle checked={draft.emailNotifications ?? false} onChange={(value) => setDraftValue('emailNotifications', value)} label="Email notifications" description="Not available until an email delivery service is configured" disabled /><Toggle checked={draft.browserNotifications ?? false} onChange={async (value) => { if (value && 'Notification' in window) await Notification.requestPermission(); setDraftValue('browserNotifications', value); }} label="Browser notifications" description={'Notification' in window ? `Browser permission: ${Notification.permission}` : 'Browser notifications are unavailable'} /></div></Section><div className="flex justify-end"><button type="button" onClick={savePreferences} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"><Save className="h-4 w-4" /> Save notifications</button></div></div>;
+      case 'privacy':
+        return <div className="space-y-4"><Section title="Conversation History" description="Clear chat data without deleting uploaded video resources."><button type="button" disabled={privacyBusy} onClick={clearHistory} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">Clear all AI history</button></Section><Section title="Selected Conversation"><div className="flex flex-col gap-3 sm:flex-row"><select value={selectedConversation} onChange={(e) => setSelectedConversation(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f] dark:text-white"><option value="">Select a conversation</option>{conversations.map((item) => <option key={item.id} value={item.id}>{item.title || `Conversation ${item.id}`}</option>)}</select><button type="button" onClick={clearSelectedConversation} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">Delete conversation</button></div></Section><Section title="Uploaded Videos" description="Deleting a video also removes its transcripts, frames and embeddings."><div className="flex flex-col gap-3 sm:flex-row"><select value={selectedVideo} onChange={(e) => setSelectedVideo(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f] dark:text-white"><option value="">Select a video</option>{videos.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select><button type="button" onClick={deleteSelectedVideo} className="rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-600 dark:border-rose-900 dark:text-rose-400">Delete video</button></div></Section><Section title="Personal Data"><button type="button" onClick={exportData} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"><Download className="h-4 w-4" /> Export personal data</button></Section></div>;
+      case 'storage':
+        return <Section title="Storage Management" description="Measured from the authenticated user's videos and processing resources.">{storageLoading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading storage metrics…</div> : storage ? <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[
+          ['Uploaded videos',storage.uploadedVideos],['Total duration',`${Math.floor(storage.totalDurationSeconds / 60)} min`],['Extracted frames',storage.extractedFrames],['Transcript chunks',storage.transcriptChunks],
+        ].map(([label,value]) => <div key={label} className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">{value}</p></div>)}</div> : <p className="text-sm text-slate-500">Storage metrics are unavailable.</p>}<div className="mt-5 space-y-3"><div className="flex items-center justify-between text-sm"><span className="text-slate-600 dark:text-slate-300">Video files</span><strong>{storage ? formatBytes(storage.videoFileBytes) : 'Unavailable'}</strong></div><div className="flex items-center justify-between text-sm"><span className="text-slate-600 dark:text-slate-300">Extracted frames</span><strong>{storage ? formatBytes(storage.frameFileBytes) : 'Unavailable'}</strong></div><div className="flex items-center justify-between text-sm"><span className="text-slate-600 dark:text-slate-300">Database storage</span><strong>Unavailable</strong></div></div></Section>;
+      case 'support':
+        return <div className="space-y-4"><Section title="Frequently Asked Questions"><div className="space-y-3 text-sm text-slate-600 dark:text-slate-300"><details className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"><summary className="cursor-pointer font-semibold">How do I upload a lecture?</summary><p className="mt-2 text-sm text-slate-500">Use the Upload or YouTube page from the main navigation.</p></details><details className="rounded-lg border border-slate-200 p-4 dark:border-slate-800"><summary className="cursor-pointer font-semibold">Why isn't my video ready?</summary><p className="mt-2 text-sm text-slate-500">Processing depends on transcription and frame extraction. Use the video status view for the current stage.</p></details></div></Section><Section title="Feedback"><p className="text-sm text-slate-500">This build has no configured support or feedback service. Feedback submission is not fake-enabled.</p></Section></div>;
+      case 'about':
+        return <Section title="About LearnLens AI" description="Video-based learning powered by grounded AI retrieval."><dl className="grid gap-4 text-sm sm:grid-cols-2"><div><dt className="text-slate-500">Application</dt><dd className="mt-1 font-semibold text-slate-900 dark:text-white">LearnLens AI</dd></div><div><dt className="text-slate-500">AI provider</dt><dd className="mt-1 font-semibold text-slate-900 dark:text-white">Groq</dd></div></dl></Section>;
+      default:
+        return null;
+    }
+  };
 
-          {/* Privacy statement callout */}
-          <div className="flex items-start gap-3 p-3.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 text-xs text-slate-400 leading-relaxed">
-            <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-            <span>
-              All video chunks, visual slide descriptions, and student queries are stored securely in your private PostgreSQL database on Supabase. Cloud AI models never train on your uploaded educational materials.
-            </span>
+  return (
+    <div className="h-full overflow-y-auto bg-slate-50 dark:bg-[#0b0f19]">
+      {toast && <div className={`fixed right-4 top-20 z-[70] flex items-center gap-2 rounded-lg border px-4 py-3 text-sm font-medium shadow-xl ${toast.type === 'success' ? 'border-emerald-200 bg-white text-emerald-700 dark:border-emerald-900 dark:bg-[#121827] dark:text-emerald-300' : 'border-rose-200 bg-white text-rose-700 dark:border-rose-900 dark:bg-[#121827] dark:text-rose-300'}`}>{toast.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}{toast.message}</div>}
+      <div className="mx-auto max-w-[1180px] px-3 py-4 sm:px-5 sm:py-6">
+        <header className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => onSelectTab?.('dashboard')} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#121827] dark:text-slate-300"><ArrowLeft className="h-4 w-4" /></button>
+            <div><p className="text-xs text-slate-500">Dashboard <ChevronRight className="mx-1 inline h-3 w-3" /> Settings</p><h1 className="mt-0.5 text-xl font-bold text-slate-950 dark:text-white">Settings</h1></div>
           </div>
+          <div className="flex items-center gap-2">
+            {dirty && <span className="hidden text-xs font-medium text-amber-600 sm:block">Unsaved changes</span>}
+            <button type="button" onClick={savePreferences} disabled={!dirty || globalSaving || saving} className="hidden items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 sm:inline-flex"><Save className="h-4 w-4" /> {globalSaving ? 'Saving…' : 'Save Changes'}</button>
+            <button type="button" onClick={() => setMobileNavOpen(true)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white sm:hidden dark:border-slate-800 dark:bg-[#121827]"><Menu className="h-4 w-4" /></button>
+          </div>
+        </header>
+        <p className="-mt-3 mb-5 text-sm text-slate-500">Manage your account, learning experience and application preferences.</p>
+        <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
+          <aside className="hidden lg:block">
+            <div className="sticky top-0 max-h-[calc(100dvh-120px)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-[#121827]">
+              {SECTIONS.map((group) => <div key={group.group} className="mb-2"><p className="px-2 pb-1 pt-2 text-[10px] font-bold tracking-[0.12em] text-slate-400">{group.group}</p>{group.items.map((item) => { const Icon = item.icon; return <button key={item.id} type="button" onClick={() => setActiveSection(item.id)} className={`mb-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm transition ${activeSection === item.id ? 'bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : 'text-slate-600 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-800/60'}`}><Icon className="h-4 w-4" />{item.label}</button>; })}</div>)}
+            </div>
+          </aside>
+          <main className="min-w-0 pb-8">{renderContent()}</main>
         </div>
-      </section>
-
-      {/* ─── Bottom Action Bar ─── */}
-      <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800/80">
-        <button
-          type="button"
-          onClick={() => {
-            setTheme('dark');
-            setAccentColor('indigo');
-            setAnswerStyle('academic');
-            setAnswerLength('medium');
-            setShowTimestamps(true);
-            setShowTranscriptEvidence(true);
-            setShowVisualEvidence(true);
-            setTranscriptPreference('hybrid');
-            setFrameInterval('30');
-            setOcrPreference(true);
-            setEnableNotifications(true);
-            setProcessingCompletionAlerts(true);
-            setQuizReminderAlerts(false);
-            setShareAnonymousAnalytics(false);
-            showToast('info', 'Reset to initial platform defaults (click Save Changes to persist)');
-          }}
-          className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-semibold text-slate-300 transition cursor-pointer"
-        >
-          Reset Defaults
-        </button>
-        <button
-          type="button"
-          onClick={handleSavePreferences}
-          disabled={savingGlobal}
-          className="inline-flex items-center gap-2 px-6 py-2.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:via-indigo-500 hover:to-purple-500 text-white font-semibold text-sm rounded-xl shadow-lg shadow-indigo-600/25 transition cursor-pointer disabled:opacity-50"
-        >
-          {savingGlobal ? (
-            <Loader2 className="w-4 h-4 animate-spin text-white" />
-          ) : (
-            <Save className="w-4 h-4" />
-          )}
-          <span>{savingGlobal ? 'Saving to Database…' : 'Save Changes'}</span>
-        </button>
       </div>
 
-      {/* ─── Modal 1: Change Password ─── */}
-      {showPasswordChangeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-[#0f1424] border border-slate-700 rounded-2xl p-6 w-full max-w-md shadow-2xl relative text-slate-200">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-9 h-9 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-                <Lock className="w-5 h-5" />
-              </div>
-              <h3 className="font-bold text-white text-base">Update Account Password</h3>
-            </div>
+      {mobileNavOpen && <div className="fixed inset-0 z-[80] lg:hidden"><button type="button" aria-label="Close settings navigation" className="absolute inset-0 bg-black/40" onClick={() => setMobileNavOpen(false)} /><aside className="absolute left-0 top-0 h-full w-[280px] overflow-y-auto bg-white p-3 shadow-xl dark:bg-[#121827]"><div className="mb-2 flex items-center justify-between px-2"><span className="font-semibold">Settings</span><button type="button" onClick={() => setMobileNavOpen(false)}><X className="h-5 w-5" /></button></div>{SECTIONS.map((group) => <div key={group.group}><p className="px-2 py-2 text-[10px] font-bold tracking-wider text-slate-400">{group.group}</p>{group.items.map((item) => { const Icon = item.icon; return <button key={item.id} type="button" onClick={() => { setActiveSection(item.id); setMobileNavOpen(false); }} className={`mb-0.5 flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-sm ${activeSection === item.id ? 'bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300' : 'text-slate-600 dark:text-slate-400'}`}><Icon className="h-4 w-4" />{item.label}</button>; })}</div>)}</aside></div>}
 
-            <form onSubmit={handlePasswordUpdate} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1">Current Password</label>
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  required
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2 bg-[#141b2f] border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
+      {passwordOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#121827]"><div className="mb-4 flex items-center justify-between"><h2 className="font-semibold text-slate-900 dark:text-white">Change password</h2><button type="button" onClick={() => setPasswordOpen(false)}><X className="h-5 w-5" /></button></div><div className="space-y-3"><label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Current password<div className="relative mt-1.5"><input type={showPasswords ? 'text' : 'password'} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2.5 pr-10 text-sm dark:border-slate-700 dark:bg-[#0d121f]" /><button type="button" onClick={() => setShowPasswords((v) => !v)} className="absolute right-3 top-2.5">{showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button></div></label><label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">New password<input type={showPasswords ? 'text' : 'password'} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f]" /></label><div className="flex gap-1">{[1,2,3,4].map((score) => <span key={score} className={`h-1.5 flex-1 rounded ${score <= passwordScore ? (passwordScore >= 4 ? 'bg-emerald-500' : passwordScore >= 2 ? 'bg-amber-500' : 'bg-rose-500') : 'bg-slate-200 dark:bg-slate-700'}`} />)}</div><label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Confirm password<input type={showPasswords ? 'text' : 'password'} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f]" /></label></div><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setPasswordOpen(false)} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600">Cancel</button><button type="button" onClick={changePassword} disabled={passwordSaving} className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white">{passwordSaving ? 'Updating…' : 'Update password'}</button></div></div></div>}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1">New Password (Min 8 chars, 1 uppercase, 1 number)</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2 bg-[#141b2f] border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  required
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2 bg-[#141b2f] border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPasswordChangeModal(false)}
-                  className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={passwordUpdating}
-                  className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition shadow-md shadow-indigo-600/30 flex items-center justify-center gap-1.5"
-                >
-                  {passwordUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{passwordUpdating ? 'Updating…' : 'Save Password'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ─── Modal 2: Clear History Confirmation ─── */}
-      {showClearHistoryModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-[#0f1424] border border-slate-700 rounded-2xl p-6 w-full max-w-sm shadow-2xl relative text-slate-200 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto mb-3">
-              <Trash2 className="w-6 h-6" />
-            </div>
-            <h3 className="font-bold text-white text-base mb-1">Clear Chat History?</h3>
-            <p className="text-xs text-slate-400 mb-5 leading-relaxed">
-              This action will erase previous conversation messages and retrieved citations in your database. Study notes and videos will remain intact.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowClearHistoryModal(false)}
-                className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleClearHistory}
-                disabled={isClearingHistory}
-                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold transition shadow-md shadow-rose-600/30 flex items-center justify-center gap-1.5"
-              >
-                {isClearingHistory && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{isClearingHistory ? 'Clearing…' : 'Clear History'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ─── Modal 3: Delete Account Confirmation ─── */}
-      {showDeleteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-[#0f1424] border border-rose-500/40 rounded-2xl p-6 w-full max-w-md shadow-2xl relative text-slate-200">
-            <div className="flex items-center gap-3 mb-3 text-rose-400">
-              <ShieldAlert className="w-6 h-6 shrink-0" />
-              <h3 className="font-bold text-white text-base">Permanently Delete Account</h3>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed mb-4">
-              Are you sure you want to delete your LearnLens AI account? All uploaded lecture embeddings, frame OCR records, study notes, and quiz histories will be irreversibly erased from the SQLite database.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDeleteModal(false)}
-                className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDeleteModal(false);
-                  showToast('error', 'Account deletion request queued.');
-                }}
-                className="flex-1 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold transition shadow-md shadow-rose-600/30"
-              >
-                Confirm Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {deleteOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4"><div className="w-full max-w-md rounded-xl border border-rose-200 bg-white p-5 shadow-2xl dark:border-rose-900 dark:bg-[#121827]"><div className="mb-4 flex items-center gap-3"><div className="rounded-lg bg-rose-50 p-2 text-rose-600 dark:bg-rose-500/10"><AlertCircle className="h-5 w-5" /></div><h2 className="font-semibold text-slate-900 dark:text-white">Delete account</h2></div><p className="text-sm text-slate-600 dark:text-slate-300">This permanently deletes your profile, uploaded videos, transcripts, frames, conversations and preferences.</p><div className="mt-4 space-y-3"><input type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} placeholder="Current password" className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f]" /><input value={deleteConfirmation} onChange={(e) => setDeleteConfirmation(e.target.value)} placeholder="Type DELETE" className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-[#0d121f]" /></div><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setDeleteOpen(false)} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600">Cancel</button><button type="button" onClick={deleteAccount} disabled={deleteSaving} className="rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white">{deleteSaving ? 'Deleting…' : 'Delete account'}</button></div></div></div>}
     </div>
   );
 }

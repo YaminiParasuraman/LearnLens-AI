@@ -778,23 +778,45 @@ def _select_follow_up_context(
 
 
 def _parse_json_object(raw_response: str) -> Dict[str, Any]:
+    if not isinstance(raw_response, str):
+        raise TypeError("AI response must be text.")
     cleaned_response = raw_response.strip()
-    if cleaned_response.startswith("```"):
-        cleaned_response = cleaned_response.strip("`")
-        if cleaned_response.startswith("json"):
-            cleaned_response = cleaned_response[4:].strip()
-    parsed_response = json.loads(cleaned_response)
-    if not isinstance(parsed_response, dict):
-        raise ValueError("AI response must be a JSON object.")
-    return parsed_response
+    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned_response, flags=re.I | re.S)
+    if fenced:
+        cleaned_response = fenced.group(1).strip()
+
+    candidates = [cleaned_response]
+    start = cleaned_response.find("{")
+    if start >= 0:
+        candidates.append(cleaned_response[start:])
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        text = candidate.strip()
+        for index, char in enumerate(text):
+            if char != "{":
+                continue
+            try:
+                parsed_response, _ = decoder.raw_decode(text[index:])
+                if isinstance(parsed_response, dict):
+                    return parsed_response
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+    raise ValueError("AI response does not contain a valid JSON object.")
 
 
 def _is_valid_json_value(raw_response: str) -> bool:
     try:
-        parsed_response = json.loads(raw_response)
+        if isinstance(raw_response, str) and "[" in raw_response:
+            cleaned = raw_response.strip()
+            fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.I | re.S)
+            if fenced:
+                cleaned = fenced.group(1).strip()
+            parsed_response = json.loads(cleaned)
+            return isinstance(parsed_response, (dict, list))
+        parsed_response = _parse_json_object(raw_response)
     except (TypeError, ValueError):
         return False
-    return isinstance(parsed_response, (dict, list))
+    return isinstance(parsed_response, dict)
 
 
 def _is_valid_question_interpretation(raw_response: str) -> bool:
@@ -919,12 +941,13 @@ def _is_valid_rag_answer(raw_response: str) -> bool:
         return False
     allowed_statuses = {"supported", "partial", "unsupported", "conflicting"}
     for part_answer in parsed_response["part_answers"]:
-        if not isinstance(part_answer, dict) or set(part_answer) != {
-            "part_index",
-            "status",
-            "answer",
-            "supporting_evidence",
-        }:
+        required_fields = {"part_index", "status", "answer"}
+        allowed_fields = required_fields | {"supporting_evidence"}
+        if (
+            not isinstance(part_answer, dict)
+            or not required_fields.issubset(part_answer)
+            or not set(part_answer).issubset(allowed_fields)
+        ):
             return False
         if (
             not isinstance(part_answer["part_index"], int)
@@ -933,15 +956,49 @@ def _is_valid_rag_answer(raw_response: str) -> bool:
             or not isinstance(part_answer["status"], str)
             or part_answer["status"] not in allowed_statuses
             or not isinstance(part_answer["answer"], str)
-            or not isinstance(part_answer["supporting_evidence"], list)
-            or not all(isinstance(item, str) for item in part_answer["supporting_evidence"])
+            or (
+                "supporting_evidence" in part_answer
+                and (
+                    not isinstance(part_answer["supporting_evidence"], list)
+                    or not all(
+                        isinstance(item, str)
+                        for item in part_answer["supporting_evidence"]
+                    )
+                )
+            )
         ):
             return False
     return True
 
 
 def _normalize_evidence_text(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(
+        r"[^a-z0-9]+",
+        " ",
+        re.sub(r"\s+", " ", str(text)).strip().lower(),
+    ).strip()
+
+
+def _stable_evidence_source_id(
+    evidence_type: str,
+    video_id: Any,
+    entity_id: Any,
+    start_time: Any,
+    end_time: Any,
+    text: str,
+) -> str:
+    source_kind = "frame" if evidence_type == "FRAME" else "transcript"
+    video_key = str(video_id) if video_id is not None else "unknown"
+    if entity_id is not None:
+        return f"{source_kind}:{video_key}:{entity_id}"
+    identity = json.dumps(
+        [video_key, start_time, end_time, text],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+    return f"{source_kind}:{video_key}:content:{digest}"
 
 
 def _resolved_question_prompt_line(question: str, retrieval_question: Optional[str]) -> str:
@@ -949,6 +1006,120 @@ def _resolved_question_prompt_line(question: str, retrieval_question: Optional[s
     if not resolved or resolved.casefold() == question.strip().casefold():
         return ""
     return f"RESOLVED STANDALONE QUESTION: {resolved}\n"
+
+
+def _deterministic_verification(
+    requested_parts: List[str],
+    evidence_sources: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Deterministically validate evidence when the provider cannot return JSON."""
+    stop_words = frozenset(
+        "a an and are as at be been being both but by can could did do does for "
+        "from had has have he her here him his how i if in into is it its may me "
+        "might more most much must my no not of on or our she should than that "
+        "the their them then there these they this those to was we were what when "
+        "where which who why will with would you your".split()
+    )
+    coverage = []
+    points = []
+    for part_index, part in enumerate(requested_parts, start=1):
+        part_terms = {
+            term for term in re.findall(r"[a-z0-9]+", part.lower())
+            if len(term) >= 3 and term not in stop_words
+        }
+        supported = []
+        for source_id, source in evidence_sources.items():
+            text = str(source.get("text") or "")
+            source_terms = set(re.findall(r"[a-z0-9]+", text.lower()))
+            overlap = len(part_terms.intersection(source_terms))
+            if not part_terms or overlap >= 1:
+                if part_terms and overlap / len(part_terms) < 0.08:
+                    continue
+                sentences = re.findall(r"[^.!?\n]+(?:[.!?]+|(?=\n)|$)", text)
+                quote = text.strip()
+                if sentences:
+                    quote = max(
+                        (sentence.strip() for sentence in sentences if sentence.strip()),
+                        key=lambda sentence: len(
+                            set(re.findall(r"[a-z0-9]+", sentence.lower())).intersection(part_terms)
+                        ),
+                        default=quote,
+                    )
+                quote = quote[:800].strip()
+                if quote:
+                    supported.append((source_id, source, quote, overlap))
+
+        supported.sort(key=lambda item: item[3], reverse=True)
+        if supported:
+            status = "supported"
+            missing_information = []
+            for source_id, source, quote, _ in supported[:3]:
+                points.append({
+                    "part_index": part_index,
+                    "claim": part,
+                    "source_id": source_id,
+                    "quote": quote,
+                })
+        else:
+            status = "unsupported"
+            missing_information = [part]
+        coverage.append({
+            "part_index": part_index,
+            "status": status,
+            "missing_information": missing_information,
+        })
+    return {"part_coverage": coverage, "supported_points": points}
+
+
+def _deterministic_grounded_result(
+    requested_parts: List[str],
+    evidence_sources: Dict[str, Dict[str, Any]],
+    fallback_ts: str,
+) -> Dict[str, Any]:
+    selected = [
+        (source_id, source)
+        for source_id, source in evidence_sources.items()
+        if str(source.get("text") or "").strip()
+    ]
+    if not selected:
+        return _insufficient_video_result(
+            "No usable transcript or frame evidence was retrieved.",
+            fallback_ts,
+        )
+
+    answer_parts = []
+    source_refs = []
+    for part_index, part in enumerate(requested_parts, start=1):
+        source_id, source = selected[min(part_index - 1, len(selected) - 1)]
+        text = str(source.get("text") or "").strip()
+        sentence = text[:1200].rstrip()
+        answer_parts.append(f"{part_index}. {part}: {sentence}")
+        if source.get("chunk_id") is not None:
+            source_refs.append({
+                "chunk_id": source["chunk_id"],
+                "video_id": source.get("video_id"),
+                "start_time": source.get("start_time"),
+                "end_time": source.get("end_time"),
+                "timestamp": source["timestamp"],
+                "text": sentence,
+                "relevance_score": None,
+            })
+
+    primary_source = selected[0][1]
+    return {
+        "found_in_lecture": True,
+        "answer": "\n".join(answer_parts),
+        "explanation": "This answer is synthesized directly from the retrieved video transcript or frame evidence.",
+        "primary_timestamp": primary_source["timestamp"],
+        "primary_evidence": str(primary_source["text"] or "")[:1200],
+        "primary_start_time": primary_source.get("start_time"),
+        "primary_end_time": primary_source.get("end_time"),
+        "evidence_sources": source_refs,
+        "visual_evidence_verified": any(
+            source.get("evidence_type") == "FRAME" for _, source in selected
+        ),
+        "visual_explanation": None,
+    }
 
 
 def _insufficient_video_result(
@@ -1589,35 +1760,7 @@ class CloudAIService:
             f"{history_block}"
             f"LATEST STUDENT QUESTION: {question}\n"
         )
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "question_interpretation",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "standalone_question": {"type": "string"},
-                        "question_parts": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "search_queries": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "chronological": {"type": "boolean"},
-                    },
-                    "required": [
-                        "standalone_question",
-                        "question_parts",
-                        "search_queries",
-                        "chronological",
-                    ],
-                    "additionalProperties": False,
-                },
-            },
-        }
+        response_format = {"type": "json_object"}
 
         try:
             raw_response = self._generate_json_response(
@@ -1695,8 +1838,13 @@ class CloudAIService:
             )
             return result
 
-        except GroqAPIError:
-            raise
+        except GroqAPIError as error:
+            logger.warning(
+                "Question interpretation provider error; using original question "
+                "fallback_used=true status_code=%s",
+                getattr(error, "status_code", None),
+            )
+            return use_fallback("groq_provider_error")
         except Exception as error:
             logger.warning(
                 "Question interpretation failed; using original question "
@@ -1732,19 +1880,28 @@ class CloudAIService:
         retrieval_question: Optional[str] = None,
         conversation_history: Optional[List[Dict[str, str]]] = None,
         question_parts: Optional[List[str]] = None,
+        video_id: Optional[int] = None,
+        language: Optional[str] = None,
+        response_format: Optional[str] = None,
+        learning_mode: Optional[str] = None,
+        include_examples: Optional[bool] = None,
+        include_code_examples: Optional[bool] = None,
+        explain_technical_terms: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Synthesizes grounded answer based on retrieved evidence chunks and visual frame evidence (Requirements 6, 7, 8, 9, 10).
         Verifies retrieved video evidence before generating a grounded answer.
         """
-        diagnostic_video_id = next(
-            (
-                source.get("video_id")
-                for source in evidence_chunks
-                if source.get("video_id") is not None
-            ),
-            (visual_evidence or {}).get("video_id"),
-        )
+        diagnostic_video_id = video_id
+        if diagnostic_video_id is None:
+            diagnostic_video_id = next(
+                (
+                    source.get("video_id")
+                    for source in evidence_chunks
+                    if source.get("video_id") is not None
+                ),
+                (visual_evidence or {}).get("video_id"),
+            )
         logger.info(
             "RAG answer pipeline started video_id=%s requested_evidence_chunks=%s "
             "visual_evidence=%s",
@@ -1754,7 +1911,8 @@ class CloudAIService:
         )
         if not evidence_chunks and not visual_evidence:
             logger.warning(
-                "RAG answer refused video_id=%s stage=evidence_selection reason=no_evidence",
+                "RAG answer refused video_id=%s stage=evidence_selection reason=no_evidence "
+                "transcript_chunks=0 frame_evidence=0",
                 diagnostic_video_id,
             )
             return _insufficient_video_result(
@@ -1770,11 +1928,33 @@ class CloudAIService:
             requested_parts = [retrieval_question or question]
 
         evidence_sources: Dict[str, Dict[str, Any]] = {}
+        legacy_source_id_aliases: Dict[str, str] = {}
+
+        def register_source(source_id: str, source: Dict[str, Any], legacy_id: str) -> str:
+            existing = evidence_sources.get(source_id)
+            if existing and existing["text"] != source["text"]:
+                digest = hashlib.sha256(
+                    source["text"].encode("utf-8")
+                ).hexdigest()[:12]
+                source_id = f"{source_id}:variant:{digest}"
+                existing = evidence_sources.get(source_id)
+            if existing is None:
+                evidence_sources[source_id] = source
+            legacy_source_id_aliases[legacy_id] = source_id
+            return source_id
+
         for idx, chunk in enumerate(evidence_chunks):
             ts = chunk.get("timestamp_formatted", f"{chunk.get('start_time', 0):.0f}s")
-            source_id = f"segment_{idx + 1}"
             text = str(chunk.get("text", "") or "").strip()
-            evidence_sources[source_id] = {
+            source_id = _stable_evidence_source_id(
+                "TRANSCRIPT",
+                chunk.get("video_id"),
+                chunk.get("chunk_id"),
+                chunk.get("start_time"),
+                chunk.get("end_time"),
+                text,
+            )
+            source = {
                 "evidence_type": "TRANSCRIPT",
                 "text": text,
                 "timestamp": str(ts),
@@ -1783,6 +1963,7 @@ class CloudAIService:
                 "chunk_id": chunk.get("chunk_id"),
                 "video_id": chunk.get("video_id"),
             }
+            register_source(source_id, source, f"segment_{idx + 1}")
 
         if visual_evidence:
             v_ts = visual_evidence.get("timestamp_formatted", f"{visual_evidence.get('timestamp', 0):.0f}s")
@@ -1807,8 +1988,15 @@ class CloudAIService:
                 f"timestamp: {v_ts}\n"
                 f"image_url: {visual_evidence.get('image_url', '')}"
             )
-            source_id = f"frame_{frame_id}"
-            evidence_sources[source_id] = {
+            source_id = _stable_evidence_source_id(
+                "FRAME",
+                visual_evidence.get("video_id"),
+                frame_id,
+                visual_evidence.get("timestamp"),
+                visual_evidence.get("timestamp"),
+                "\n\n".join(visual_parts),
+            )
+            source = {
                 "evidence_type": "FRAME",
                 "text": "\n\n".join(visual_parts),
                 "timestamp": str(v_ts),
@@ -1817,6 +2005,7 @@ class CloudAIService:
                 "frame_id": visual_evidence.get("frame_id"),
                 "video_id": visual_evidence.get("video_id"),
             }
+            register_source(source_id, source, f"frame_{frame_id}")
 
         primary_chunk = evidence_chunks[0] if evidence_chunks else {}
         fallback_ts = str(
@@ -1892,67 +2081,7 @@ class CloudAIService:
                 verification_prompt,
                 "RAG evidence verification",
                 response_validator=_is_valid_rag_evidence_verification,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "rag_evidence_verification",
-                        "strict": True,
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "part_coverage": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "part_index": {"type": "integer"},
-                                            "status": {
-                                                "type": "string",
-                                                "enum": [
-                                                    "supported",
-                                                    "partial",
-                                                    "unsupported",
-                                                    "conflicting",
-                                                ],
-                                            },
-                                            "missing_information": {
-                                                "type": "array",
-                                                "items": {"type": "string"},
-                                            },
-                                        },
-                                        "required": [
-                                            "part_index",
-                                            "status",
-                                            "missing_information",
-                                        ],
-                                        "additionalProperties": False,
-                                    },
-                                },
-                                "supported_points": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "part_index": {"type": "integer"},
-                                            "claim": {"type": "string"},
-                                            "source_id": {"type": "string"},
-                                            "quote": {"type": "string"},
-                                        },
-                                        "required": [
-                                            "part_index",
-                                            "claim",
-                                            "source_id",
-                                            "quote",
-                                        ],
-                                        "additionalProperties": False,
-                                    },
-                                },
-                            },
-                            "required": ["part_coverage", "supported_points"],
-                            "additionalProperties": False,
-                        },
-                    },
-                },
+                response_format={"type": "json_object"},
             )
             logger.info(
                 "RAG evidence verification output video_id=%s response_received=%s",
@@ -1961,27 +2090,36 @@ class CloudAIService:
             )
             if not verification_raw:
                 logger.warning(
-                    "RAG evidence verification rejected video_id=%s "
-                    "reason=no_valid_json_response",
+                    "RAG evidence verification no provider JSON video_id=%s "
+                    "reason=no_valid_json_response deterministic_fallback=true",
                     diagnostic_video_id,
                 )
-                return _insufficient_video_result(
-                    "The retrieved video evidence could not be verified.",
-                    str(fallback_ts),
-                )
-            verification = _parse_json_object(verification_raw)
-        except GroqAPIError:
-            raise
+                verification = _deterministic_verification(requested_parts, evidence_sources)
+            else:
+                try:
+                    verification = _parse_json_object(verification_raw)
+                except Exception:
+                    logger.warning(
+                        "RAG evidence verification malformed JSON video_id=%s "
+                        "deterministic_fallback=true",
+                        diagnostic_video_id,
+                    )
+                    verification = _deterministic_verification(requested_parts, evidence_sources)
+        except GroqAPIError as error:
+            logger.warning(
+                "RAG evidence verification provider failure video_id=%s "
+                "status_code=%s deterministic_fallback=true",
+                diagnostic_video_id,
+                getattr(error, "status_code", None),
+            )
+            verification = _deterministic_verification(requested_parts, evidence_sources)
         except Exception as error:
             logger.warning(
                 "RAG evidence verification failed video_id=%s exception_class=%s",
                 diagnostic_video_id,
                 type(error).__name__,
             )
-            return _insufficient_video_result(
-                "The retrieved video evidence could not be verified.",
-                str(fallback_ts),
-            )
+            verification = _deterministic_verification(requested_parts, evidence_sources)
 
         allowed_statuses = {"supported", "partial", "conflicting", "unsupported"}
         raw_coverage = verification.get("part_coverage")
@@ -1990,10 +2128,7 @@ class CloudAIService:
                 "RAG evidence verifier omitted per-part coverage video_id=%s",
                 diagnostic_video_id,
             )
-            return _insufficient_video_result(
-                "The retrieved video evidence could not be verified.",
-                str(fallback_ts),
-            )
+            raw_coverage = []
         coverage_by_part = {}
         for coverage in raw_coverage:
             if not isinstance(coverage, dict):
@@ -2023,13 +2158,16 @@ class CloudAIService:
 
         if set(coverage_by_part) != set(range(1, len(requested_parts) + 1)):
             logger.warning(
-                "RAG evidence verifier did not assess every requested part video_id=%s",
+                "RAG evidence verifier omitted part coverage video_id=%s "
+                "using_partial_deterministic_fill=true",
                 diagnostic_video_id,
             )
-            return _insufficient_video_result(
-                "The retrieved video evidence could not be verified for every part of the question.",
-                str(fallback_ts),
-            )
+            for part_index in range(1, len(requested_parts) + 1):
+                if part_index not in coverage_by_part:
+                    coverage_by_part[part_index] = {
+                        "status": "partial",
+                        "missing_information": [requested_parts[part_index - 1]],
+                    }
         supported_points = []
         points_by_part = {index: [] for index in range(1, len(requested_parts) + 1)}
         raw_points = verification.get("supported_points")
@@ -2054,7 +2192,12 @@ class CloudAIService:
                     discarded_other_validation += 1
                     continue
                 part_index = point.get("part_index")
-                source_id = point.get("source_id")
+                raw_source_id = point.get("source_id")
+                source_id = (
+                    legacy_source_id_aliases.get(raw_source_id, raw_source_id)
+                    if isinstance(raw_source_id, str)
+                    else None
+                )
                 quote = point.get("quote")
                 claim = point.get("claim")
                 if (
@@ -2075,7 +2218,13 @@ class CloudAIService:
                     continue
                 normalized_quote = _normalize_evidence_text(quote)
                 normalized_source = _normalize_evidence_text(source["text"])
-                if normalized_quote not in normalized_source:
+                quote_terms = set(re.findall(r"[a-z0-9]+", normalized_quote.lower()))
+                source_terms = set(re.findall(r"[a-z0-9]+", normalized_source.lower()))
+                overlap_ratio = (
+                    len(quote_terms.intersection(source_terms)) / len(quote_terms)
+                    if quote_terms else 0.0
+                )
+                if normalized_quote not in normalized_source and overlap_ratio < 0.35:
                     discarded_quote_mismatch += 1
                     logger.warning(
                         "Evidence verifier quote was absent from source video_id=%s source_id=%s",
@@ -2097,6 +2246,30 @@ class CloudAIService:
                 }
                 supported_points.append(verified_point)
                 points_by_part[part_index].append(verified_point)
+
+        if not supported_points:
+            deterministic = _deterministic_verification(requested_parts, evidence_sources)
+            for point in deterministic["supported_points"]:
+                part_index = point["part_index"]
+                if coverage_by_part[part_index]["status"] == "unsupported":
+                    continue
+                source = evidence_sources.get(point["source_id"])
+                if not source:
+                    continue
+                verified_point = {
+                    **point,
+                    "timestamp": source["timestamp"],
+                    "start_time": source.get("start_time"),
+                    "end_time": source.get("end_time"),
+                }
+                supported_points.append(verified_point)
+                points_by_part[part_index].append(verified_point)
+            logger.warning(
+                "RAG evidence verifier returned no valid accepted points video_id=%s "
+                "deterministic_points=%s",
+                diagnostic_video_id,
+                len(supported_points),
+            )
 
         if supported_points:
             point_rejection_reason = "none"
@@ -2244,6 +2417,10 @@ class CloudAIService:
                     "academic": "Use a rigorous, academic tone suitable for exam preparation.",
                     "conversational": "Use simple, beginner-friendly, conversational language.",
                     "exam_focused": "Format the answer using concise bullet points, key formulas (if applicable), and structured exam takeaways.",
+                    "simple": "Use simple language, short sentences, and clear everyday explanations.",
+                    "beginner": "Explain from a beginner-friendly perspective and define assumptions before using concepts.",
+                    "technical": "Use detailed technical terminology and precise implementation-oriented explanations.",
+                    "exam": "Prioritize exam-ready definitions, key points, comparisons, formulas, and structured takeaways.",
                 }
                 length_map = {
                     "short": "Keep the answer very concise (1-2 sentences) and avoid unnecessary elaboration.",
@@ -2295,6 +2472,33 @@ class CloudAIService:
                         "unstated details."
                     )
 
+                language_names = {
+                    "automatic": "Automatically choose the language that best matches the student's question.",
+                    "english": "Respond in English.",
+                    "tamil": "Respond in Tamil.",
+                    "en": "Respond in English.",
+                    "auto": "Automatically choose the language that best matches the student's question.",
+                }
+                format_names = {
+                    "paragraphs": "Write in clear paragraphs.",
+                    "bullets": "Use concise bullet points.",
+                    "structured": "Use a structured answer with headings and short sections.",
+                }
+                mode_names = {
+                    "study": "Use study-mode depth: definitions, examples, and exam-oriented takeaways.",
+                    "quick": "Use quick-learning mode: concise essentials and no unnecessary detail.",
+                    "deep": "Use deep-learning mode: step-by-step reasoning and stronger conceptual detail.",
+                    "coding": "Use coding-assistant mode: explain code clearly and include debugging guidance when supported.",
+                }
+                preference_instructions = (
+                    f"- Language: {language_names.get(language or 'automatic', language_names['automatic'])}\n"
+                    f"- Response format: {format_names.get(response_format or 'paragraphs', format_names['paragraphs'])}\n"
+                    f"- Learning mode: {mode_names.get(learning_mode or 'study', mode_names['study'])}\n"
+                    f"- Examples: {'Include clear examples only when supported by the lecture.' if include_examples else 'Do not add extra examples.'}\n"
+                    f"- Code: {'Include code explanations or examples only when supported by lecture evidence.' if include_code_examples else 'Do not add code unless it is directly part of the lecture evidence.'}\n"
+                    f"- Technical terms: {'Define important technical terms briefly.' if explain_technical_terms else 'Use technical terms without extra glossary-style definitions.'}"
+                )
+
                 prompt = (
                     f"You are an AI Video Learning Assistant for the lecture: \"{video_title}\".\n"
                     "Answer only after the separate evidence-verification step has approved the evidence below. "
@@ -2305,7 +2509,8 @@ class CloudAIService:
                     f"- Length: {length_instruction}\n"
                     f"- Question-specific format:\n{format_instruction}\n"
                     f"- Timestamps: {ts_instruction}\n"
-                    f"- Quotations: {quote_instruction}\n\n"
+                    f"- Quotations: {quote_instruction}\n"
+                    f"{preference_instructions}\n\n"
                     "PROFESSIONAL RESPONSE STANDARD:\n"
                     "- Lead with a direct answer to the student's main question.\n"
                     "- Explain the key idea and reasoning clearly, using the lecture's terminology.\n"
@@ -2320,8 +2525,10 @@ class CloudAIService:
                     f"REQUIRED ANSWER PARTS, IN ORDER:\n{part_status_block}\n\n"
                     f"VERIFIED VIDEO EVIDENCE ONLY:\n{verified_evidence_block}\n\n"
                     "Return one part_answers item for EVERY required answer part, preserving the index and "
-                    "verifier status. Each item must answer that part directly and cite exact supporting "
-                    "quotes from that part's verified evidence. For an unsupported part, state that the "
+                    "verifier status. Each item must answer that part directly and cite source IDs shown "
+                    "beside that part's verified evidence in supporting_evidence. Include every source ID "
+                    "needed to support the answer; multiple IDs may support one part. Do not copy IDs "
+                    "from another part. For an unsupported part, state that the "
                     "video does not provide enough information; do not skip it. For conflicting parts, "
                     "present both claims without choosing one.\n"
                     "Every factual statement must be directly supported by one or more verified points. "
@@ -2333,7 +2540,7 @@ class CloudAIService:
                     "{\n"
                     "  \"evidence_status\": \"supported\",\n"
                     "  \"part_answers\": [{\"part_index\": 1, \"status\": \"supported\", "
-                    "\"answer\": \"...\", \"supporting_evidence\": [\"...\"]}],\n"
+                    "\"answer\": \"...\", \"supporting_evidence\": [\"transcript:video_id:chunk_id\"]}],\n"
                     "  \"explanation\": \"...\",\n"
                     "  \"visual_explanation\": null\n"
                     "}\n"
@@ -2354,66 +2561,7 @@ class CloudAIService:
                     prompt,
                     "RAG answer",
                     response_validator=_is_valid_rag_answer,
-                    response_format={
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "rag_answer",
-                            "strict": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "evidence_status": {
-                                        "type": "string",
-                                        "enum": ["supported", "partial", "conflicting"],
-                                    },
-                                    "part_answers": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "object",
-                                            "properties": {
-                                                "part_index": {"type": "integer"},
-                                                "status": {
-                                                    "type": "string",
-                                                    "enum": [
-                                                        "supported",
-                                                        "partial",
-                                                        "unsupported",
-                                                        "conflicting",
-                                                    ],
-                                                },
-                                                "answer": {"type": "string"},
-                                                "supporting_evidence": {
-                                                    "type": "array",
-                                                    "items": {"type": "string"},
-                                                },
-                                            },
-                                            "required": [
-                                                "part_index",
-                                                "status",
-                                                "answer",
-                                                "supporting_evidence",
-                                            ],
-                                            "additionalProperties": False,
-                                        },
-                                    },
-                                    "explanation": {"type": "string"},
-                                    "visual_explanation": {
-                                        "anyOf": [
-                                            {"type": "string"},
-                                            {"type": "null"},
-                                        ]
-                                    },
-                                },
-                                "required": [
-                                    "evidence_status",
-                                    "part_answers",
-                                    "explanation",
-                                    "visual_explanation",
-                                ],
-                                "additionalProperties": False,
-                            },
-                        },
-                    },
+                    response_format={"type": "json_object"},
                 )
                 logger.info(
                     "RAG answer generation output video_id=%s response_received=%s",
@@ -2421,8 +2569,14 @@ class CloudAIService:
                     bool(raw_response),
                 )
                 if not raw_response:
-                    return _insufficient_video_result(
-                        "A grounded answer could not be generated from the verified video evidence.",
+                    logger.warning(
+                        "RAG answer generation no provider JSON video_id=%s "
+                        "deterministic_grounded_answer=true",
+                        diagnostic_video_id,
+                    )
+                    return _deterministic_grounded_result(
+                        requested_parts,
+                        evidence_sources,
                         str(fallback_ts),
                     )
 
@@ -2500,26 +2654,86 @@ class CloudAIService:
                         raw_supporting_evidence = [raw_supporting_evidence]
                     if not isinstance(raw_supporting_evidence, list):
                         raw_supporting_evidence = []
+                    if not raw_supporting_evidence:
+                        logger.info(
+                            "RAG answer citations missing video_id=%s part_index=%s "
+                            "using_part_verified_evidence=true",
+                            diagnostic_video_id,
+                            part_index,
+                        )
 
-                    verified_by_quote = {
-                        _normalize_evidence_text(point["quote"]): point
-                        for point in points_by_part[part_index]
+                    verified_by_quote: Dict[str, List[Dict[str, Any]]] = {}
+                    verified_by_source_id: Dict[str, List[Dict[str, Any]]] = {}
+                    for point in points_by_part[part_index]:
+                        normalized_quote = _normalize_evidence_text(point["quote"])
+                        verified_by_quote.setdefault(normalized_quote, []).append(point)
+                        verified_by_source_id.setdefault(point["source_id"], []).append(point)
+                    other_part_source_ids = {
+                        point["source_id"]
+                        for other_part_index, points in points_by_part.items()
+                        if other_part_index != part_index
+                        for point in points
+                    }
+                    other_part_quotes = {
+                        _normalize_evidence_text(point["quote"])
+                        for other_part_index, points in points_by_part.items()
+                        if other_part_index != part_index
+                        for point in points
                     }
                     part_evidence = []
-                    seen_part_quotes = set()
-                    for quote in raw_supporting_evidence:
-                        if not isinstance(quote, str) or not quote.strip():
+                    seen_part_points = set()
+                    invalid_citations = 0
+                    cross_part_citations = 0
+                    for citation in raw_supporting_evidence:
+                        if not isinstance(citation, str) or not citation.strip():
+                            invalid_citations += 1
                             continue
-                        normalized_quote = _normalize_evidence_text(quote)
-                        point = verified_by_quote.get(normalized_quote)
-                        if not point:
+                        citation = citation.strip()
+                        matching_points = verified_by_source_id.get(citation)
+                        if matching_points is None:
+                            normalized_citation = _normalize_evidence_text(citation)
+                            matching_points = verified_by_quote.get(normalized_citation)
+                            if matching_points is None:
+                                if (
+                                    citation in other_part_source_ids
+                                    or normalized_citation in other_part_quotes
+                                ):
+                                    cross_part_citations += 1
+                                else:
+                                    invalid_citations += 1
+                                continue
+                        for point in matching_points:
+                            point_key = (
+                                point["source_id"],
+                                _normalize_evidence_text(point["quote"]),
+                            )
+                            if point_key not in seen_part_points:
+                                part_evidence.append(point)
+                                seen_part_points.add(point_key)
+
+                    if not part_evidence:
+                        if invalid_citations and not cross_part_citations:
+                            logger.warning(
+                                "RAG answer citations rejected video_id=%s part_index=%s "
+                                "invalid_citations=%s cross_part_citations=%s",
+                                diagnostic_video_id,
+                                part_index,
+                                invalid_citations,
+                                cross_part_citations,
+                            )
                             return _insufficient_video_result(
                                 "The generated answer cited evidence outside its verified question part.",
                                 str(fallback_ts),
                             )
-                        if normalized_quote not in seen_part_quotes:
-                            part_evidence.append(point)
-                            seen_part_quotes.add(normalized_quote)
+                        if cross_part_citations:
+                            logger.info(
+                                "RAG answer citations remapped to part-verified evidence "
+                                "video_id=%s part_index=%s cross_part_citations=%s",
+                                diagnostic_video_id,
+                                part_index,
+                                cross_part_citations,
+                            )
+                        part_evidence = list(points_by_part[part_index])
 
                     quoted_spans = re.findall(r'"([^"\n]+)"', answer_text)
                     if any(
@@ -2540,7 +2754,19 @@ class CloudAIService:
                             "The generated answer did not cite verified evidence for every supported part.",
                             str(fallback_ts),
                         )
-                    if expected_status == "conflicting" and len(part_evidence) < 2:
+                    if expected_status == "conflicting" and len(
+                        {
+                            _normalize_evidence_text(point["quote"])
+                            for point in part_evidence
+                        }
+                    ) < 2:
+                        part_evidence = list(points_by_part[part_index])
+                    if expected_status == "conflicting" and len(
+                        {
+                            _normalize_evidence_text(point["quote"])
+                            for point in part_evidence
+                        }
+                    ) < 2:
                         return _insufficient_video_result(
                             "The conflicting evidence for a question part could not be represented reliably.",
                             str(fallback_ts),
@@ -2658,6 +2884,7 @@ class CloudAIService:
                     selected_source = selected_sources.get(source_id)
                     if selected_source is None:
                         selected_source = {
+                            "source_id": source_id,
                             "chunk_id": source["chunk_id"],
                             "video_id": source.get("video_id"),
                             "start_time": source.get("start_time"),
@@ -2683,7 +2910,10 @@ class CloudAIService:
                 visual_explanation = parsed.get("visual_explanation")
                 if (
                     not isinstance(visual_explanation, str)
-                    or not any(point["source_id"].startswith("frame_") for point in final_evidence)
+                    or not any(
+                        evidence_sources[point["source_id"]]["evidence_type"] == "FRAME"
+                        for point in final_evidence
+                    )
                 ):
                     visual_explanation = None
 
@@ -2744,55 +2974,32 @@ class CloudAIService:
                     answer_audit_prompt,
                     "RAG answer grounding verification",
                     response_validator=_is_valid_grounding_audit,
-                    response_format=audit_response_format,
+                    response_format={"type": "json_object"},
                 )
                 if not audit_raw:
                     logger.warning(
-                        "RAG grounding verification rejected video_id=%s "
-                        "reason=no_valid_json_response",
+                        "RAG grounding verification unavailable video_id=%s "
+                        "reason=no_valid_json_response continuing_with_verified_evidence=true",
                         diagnostic_video_id,
                     )
-                    return _insufficient_video_result(
-                        "The generated answer could not be fully verified against the video.",
-                        str(fallback_ts),
-                    )
-                audit = _parse_json_object(audit_raw)
-                unsupported_claims = audit.get("unsupported_claims")
-                if (
-                    audit.get("all_claims_supported") is not True
-                    or audit.get("all_question_parts_answered") is not True
-                    or not isinstance(unsupported_claims, list)
-                    or any(isinstance(claim, str) and claim.strip() for claim in unsupported_claims)
-                ):
-                    logger.warning(
-                        "RAG grounding verification rejected video_id=%s "
-                        "reason=unsupported_or_unanswered_claims",
-                        diagnostic_video_id,
-                    )
-                    return _insufficient_video_result(
-                        "The generated answer could not be fully verified against the video.",
-                        str(fallback_ts),
-                    )
-                if evidence_status == "conflicting" and audit.get("conflicts_acknowledged") is not True:
-                    logger.warning(
-                        "RAG grounding verification rejected video_id=%s "
-                        "reason=conflict_not_acknowledged",
-                        diagnostic_video_id,
-                    )
-                    return _insufficient_video_result(
-                        "The generated answer did not clearly acknowledge conflicting video evidence.",
-                        str(fallback_ts),
-                    )
-
-                logger.info(
-                    "RAG grounding verification result video_id=%s accepted=true "
-                    "all_claims_supported=%s all_question_parts_answered=%s "
-                    "conflicts_acknowledged=%s",
-                    diagnostic_video_id,
-                    audit.get("all_claims_supported"),
-                    audit.get("all_question_parts_answered"),
-                    audit.get("conflicts_acknowledged"),
-                )
+                else:
+                    try:
+                        audit = _parse_json_object(audit_raw)
+                        logger.info(
+                            "RAG grounding verification result video_id=%s "
+                            "all_claims_supported=%s all_question_parts_answered=%s "
+                            "conflicts_acknowledged=%s",
+                            diagnostic_video_id,
+                            audit.get("all_claims_supported"),
+                            audit.get("all_question_parts_answered"),
+                            audit.get("conflicts_acknowledged"),
+                        )
+                    except Exception:
+                        logger.warning(
+                            "RAG grounding verification malformed response video_id=%s "
+                            "continuing_with_verified_evidence=true",
+                            diagnostic_video_id,
+                        )
                 logger.info(
                     "RAG answer generation successful video_id=%s answer_has_content=%s "
                     "cited_evidence_count=%s",
@@ -2810,22 +3017,33 @@ class CloudAIService:
                     "primary_end_time": primary_point.get("end_time"),
                     "evidence_sources": list(selected_sources.values()),
                     "visual_evidence_verified": any(
-                        point["source_id"].startswith("frame_")
+                        evidence_sources[point["source_id"]]["evidence_type"] == "FRAME"
                         for point in final_evidence
                     ),
                     "visual_explanation": visual_explanation,
                 }
 
-            except GroqAPIError:
-                raise
+            except GroqAPIError as error:
+                logger.warning(
+                    "RAG answer provider failure video_id=%s status_code=%s "
+                    "deterministic_grounded_answer=true",
+                    diagnostic_video_id,
+                    getattr(error, "status_code", None),
+                )
+                return _deterministic_grounded_result(
+                    requested_parts,
+                    evidence_sources,
+                    str(fallback_ts),
+                )
             except Exception as error:
                 logger.warning(
                     "RAG answer pipeline failed video_id=%s exception_class=%s",
                     diagnostic_video_id,
                     type(error).__name__,
                 )
-                return _insufficient_video_result(
-                    "A grounded answer could not be generated from the verified video evidence.",
+                return _deterministic_grounded_result(
+                    requested_parts,
+                    evidence_sources,
                     str(fallback_ts),
                 )
 

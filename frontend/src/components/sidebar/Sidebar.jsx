@@ -50,7 +50,7 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
         {/* Brand / Logo + Collapse Toggle */}
         <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} px-1.5 py-2.5 mb-5`}>
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#2563EB] to-[#7C3AED] dark:from-blue-600 dark:to-indigo-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0">
+            <div className="w-10 h-10 rounded-xl accent-gradient flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0">
               <GraduationCap className="w-6 h-6" />
             </div>
             {!collapsed && (
@@ -87,7 +87,7 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
                   collapsed ? 'justify-center px-2' : 'gap-3.5 px-3.5'
                 } py-2.5 rounded-xl text-sm font-medium transition-all duration-150 cursor-pointer ${
                   isActive
-                    ? 'bg-gradient-to-r from-[#2563EB] to-[#7C3AED] dark:from-blue-600 dark:via-indigo-600 dark:to-purple-600 text-white shadow-md shadow-blue-600/20 dark:shadow-lg dark:shadow-indigo-600/25'
+                    ? 'accent-nav-active text-white shadow-md shadow-blue-600/20 dark:shadow-lg dark:shadow-indigo-600/25'
                     : 'text-[#475569] dark:text-slate-400 hover:text-[#172033] dark:hover:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-slate-800/60'
                 }`}
               >
@@ -112,7 +112,7 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
             title={user?.full_name || 'Settings'}
             className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer hover:opacity-85 transition"
           >
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#7C3AED] to-[#2563EB] dark:from-purple-600 dark:to-indigo-600 flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-md shadow-purple-600/20 dark:shadow-purple-600/30">
+            <div className="w-8 h-8 rounded-full accent-gradient flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-md shadow-purple-600/20 dark:shadow-purple-600/30">
               {initials}
             </div>
             {!collapsed && (
@@ -160,7 +160,7 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
             </p>
 
             <div className="mt-3 h-1.5 w-full bg-[#E2E8F0] dark:bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full w-full bg-gradient-to-r from-[#2563EB] to-[#7C3AED] dark:from-blue-500 dark:via-indigo-500 dark:to-purple-500 rounded-full opacity-90 dark:opacity-60" />
+              <div className="h-full w-full accent-gradient rounded-full opacity-90 dark:opacity-60" />
             </div>
           </div>
         )}

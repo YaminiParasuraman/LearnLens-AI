@@ -269,8 +269,12 @@ GROQ_API_KEY=your_groq_api_key
 After setup, start the backend from the repository root (the folder containing `backend/`):
 
 ```powershell
-.\backend\venv\Scripts\python.exe -m uvicorn app.main:app --app-dir .\backend --reload-dir .\backend\app --host 127.0.0.1 --port 8000 --reload
+.\backend\venv\Scripts\python.exe .\backend\dev_server.py
 ```
+
+On Windows, use this project launcher instead of invoking Uvicorn's `--reload`
+directly. It waits for the application health endpoint before restarting a
+worker, avoiding interruption while Python is still importing the new worker.
 cd
 Backend API:
 

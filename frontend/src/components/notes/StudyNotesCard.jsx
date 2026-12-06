@@ -25,26 +25,38 @@ const SECTION_BADGES = {
 };
 
 export default function StudyNotesCard({ videoId, onViewAll }) {
-  const [notes, setNotes] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [error, setError] = useState(null);
+  const [notesByVideoId, setNotesByVideoId] = useState({});
+  const [loadingVideoId, setLoadingVideoId] = useState(null);
+  const [generatingVideoId, setGeneratingVideoId] = useState(null);
+  const [errorState, setErrorState] = useState(null);
+  const notes = videoId ? notesByVideoId[videoId] || [] : [];
+  const loading = loadingVideoId === videoId;
+  const generating = generatingVideoId === videoId;
+  const error = errorState?.videoId === videoId ? errorState.message : null;
 
   // Load notes whenever videoId changes
   useEffect(() => {
-    if (!videoId) return;
+    if (!videoId) {
+      setLoadingVideoId(null);
+      return;
+    }
     let cancelled = false;
 
     const load = async () => {
-      setLoading(true);
-      setError(null);
+      if (cancelled) return;
+      setLoadingVideoId(videoId);
+      setErrorState(null);
       try {
         const data = await fetchVideoNotes(videoId);
-        if (!cancelled) setNotes(data || []);
+        if (!cancelled) {
+          setNotesByVideoId((current) => ({ ...current, [videoId]: data || [] }));
+        }
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setErrorState({ videoId, message: err.message });
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoadingVideoId((current) => (current === videoId ? null : current));
+        }
       }
     };
     load();
@@ -57,15 +69,18 @@ export default function StudyNotesCard({ videoId, onViewAll }) {
 
   const handleGenerate = async () => {
     if (!videoId || generating) return;
-    setGenerating(true);
-    setError(null);
+    setGeneratingVideoId(videoId);
+    setErrorState(null);
     try {
       const created = await generateNotes(videoId);
-      setNotes(created || []);
+      setNotesByVideoId((current) => ({ ...current, [videoId]: created || [] }));
     } catch (err) {
-      setError(err.message || 'Failed to generate study notes');
+      setErrorState({
+        videoId,
+        message: err.message || 'Failed to generate study notes',
+      });
     } finally {
-      setGenerating(false);
+      setGeneratingVideoId((current) => (current === videoId ? null : current));
     }
   };
 
@@ -201,7 +216,7 @@ export default function StudyNotesCard({ videoId, onViewAll }) {
                   </p>
                   {note.frame_id && (
                     <img
-                      src={getFrameImageUrl(videoId, note.frame_id)}
+                      src={getFrameImageUrl(note.video_id ?? videoId, note.frame_id)}
                       alt={`Diagram for ${stripNoteTimestampReferences(note.title)}`}
                       className="mt-2 max-h-28 w-full rounded-lg border border-slate-700 object-contain"
                       onError={(event) => {

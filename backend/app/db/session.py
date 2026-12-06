@@ -220,6 +220,10 @@ def migrate_db_columns():
             existing_user_cols = {row[1] for row in user_result}
             if "preferences" not in existing_user_cols and "id" in existing_user_cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN preferences TEXT"))
+            if "display_name" not in existing_user_cols and "id" in existing_user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN display_name VARCHAR(255)"))
+            if "avatar_data" not in existing_user_cols and "id" in existing_user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_data TEXT"))
 
             # 6. Migrate frame and embedding resource statuses
             frames_result = conn.execute(text("PRAGMA table_info(video_frames)")).fetchall()

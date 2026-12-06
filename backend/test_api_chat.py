@@ -33,6 +33,7 @@ from app.services.ai_service import (
     _is_valid_rag_evidence_verification,
     _question_format_instruction,
     _sample_evenly_spaced,
+    _stable_evidence_source_id,
     question_requests_visual_evidence,
 )
 from app.services.embedding_service import EMBEDDING_DIMENSION, serialize_embedding
@@ -48,6 +49,21 @@ def _stored_embedding(vector, text):
 
 
 class RAGGenerationContractTests(unittest.TestCase):
+    def test_empty_rag_diagnostics_keep_the_selected_video_id(self):
+        service = CloudAIService()
+
+        with self.assertLogs("app.services.ai_service", level="WARNING") as logs:
+            result = service.generate_rag_answer(
+                question="What does the lecture explain?",
+                video_title="Lecture",
+                evidence_chunks=[],
+                video_id=77,
+            )
+
+        self.assertFalse(result["found_in_lecture"])
+        self.assertIn("video_id=77", "\n".join(logs.output))
+        self.assertNotIn("video_id=None", "\n".join(logs.output))
+
     def test_interpretation_fallback_is_marked_without_logging_question_content(self):
         service = CloudAIService()
         service.groq_api_key = ""
@@ -102,8 +118,11 @@ class RAGGenerationContractTests(unittest.TestCase):
         missing_coverage.pop("supported_points")
         malformed_answer = dict(answer)
         malformed_answer["part_answers"] = [{"part_index": 1, "answer": "unverified"}]
+        missing_citation_metadata = json.loads(json.dumps(answer))
+        missing_citation_metadata["part_answers"][0].pop("supporting_evidence")
         self.assertFalse(_is_valid_rag_evidence_verification(json.dumps(missing_coverage)))
         self.assertFalse(_is_valid_rag_answer(json.dumps(malformed_answer)))
+        self.assertTrue(_is_valid_rag_answer(json.dumps(missing_citation_metadata)))
         self.assertFalse(
             _is_valid_rag_evidence_verification(
                 json.dumps(
@@ -2114,6 +2133,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                     "primary_end_time": 290.0,
                     "evidence_sources": [
                         {
+                            "source_id": "transcript:8:7",
                             "chunk_id": 7,
                             "video_id": 8,
                             "start_time": 260.0,
@@ -2123,6 +2143,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                             "relevance_score": 0.8,
                         },
                         {
+                            "source_id": "transcript:8:3",
                             "chunk_id": 3,
                             "video_id": 8,
                             "start_time": 130.0,
@@ -2184,11 +2205,74 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         self.assertEqual(response.start_time, 260.0)
         self.assertEqual(response.end_time, 290.0)
         self.assertEqual(len(response.sources), 2)
+        self.assertEqual(
+            [source.source_id for source in response.sources],
+            ["transcript:8:7", "transcript:8:3"],
+        )
         self.assertEqual(response.sources[0].chunk_id, 7)
         self.assertEqual(response.sources[0].video_id, 8)
         self.assertEqual(response.sources[0].start_time, 260.0)
         self.assertEqual(response.sources[1].chunk_id, 3)
         self.assertEqual(response.sources[1].start_time, 130.0)
+
+    def test_chat_does_not_reuse_a_conversation_from_another_video(self):
+        video = SimpleNamespace(
+            id=8,
+            title="Selected video",
+            transcript_status="ready",
+        )
+        user = SimpleNamespace(id=5)
+        conversation = SimpleNamespace(id=12, user_id=5, video_id=9)
+        conversation_query = Mock()
+        conversation_query.filter.return_value.first.return_value = conversation
+        db = Mock()
+        db.query.return_value = conversation_query
+        request = ChatRequest(
+            video_id=8,
+            question="What does this lecture explain?",
+            conversation_id=12,
+            show_visual_evidence=False,
+        )
+
+        with (
+            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch(
+                "app.api.endpoints.cloud_ai_service.interpret_question",
+                return_value=QuestionInterpretation(
+                    standalone_question=request.question,
+                    search_queries=[request.question],
+                    chronological=False,
+                    question_parts=[request.question],
+                ),
+            ) as interpret,
+            patch(
+                "app.api.endpoints.rag_service.retrieve_question_chunks",
+                return_value=[],
+            ),
+            patch(
+                "app.api.endpoints.cloud_ai_service.generate_rag_answer",
+                return_value={
+                    "found_in_lecture": False,
+                    "answer": "No supporting evidence was found.",
+                    "explanation": "No retrieved evidence.",
+                },
+            ) as generate_answer,
+            patch(
+                "app.api.endpoints._persist_chat_exchange",
+                return_value=(
+                    SimpleNamespace(id=34),
+                    SimpleNamespace(id=35),
+                ),
+            ) as persist_exchange,
+            self.assertLogs("app.api.endpoints", level="WARNING") as logs,
+        ):
+            asyncio.run(chat(request=request, db=db, current_user=user))
+
+        self.assertIn("conversation video mismatch", "\n".join(logs.output))
+        self.assertIsNone(persist_exchange.call_args.kwargs["conversation"])
+        self.assertEqual(persist_exchange.call_args.kwargs["video_id"], 8)
+        self.assertEqual(generate_answer.call_args.kwargs["video_id"], 8)
+        self.assertEqual(interpret.call_args.kwargs["conversation_history"], [])
 
 
 class MultiPartAnswerTests(unittest.TestCase):
@@ -2344,6 +2428,301 @@ class MultiPartAnswerTests(unittest.TestCase):
                     "REQUIRED ANSWER PARTS, IN ORDER",
                     generate_response.call_args_list[2].args[0],
                 )
+
+    def test_cross_part_citation_uses_only_evidence_verified_for_that_part(self):
+        service = CloudAIService()
+        quote_one = "Supervised learning uses labeled examples to train a model."
+        quote_two = "Classification predicts categories while regression predicts values."
+        source_one = _stable_evidence_source_id(
+            "TRANSCRIPT", 8, 21, 60.0, 90.0, quote_one
+        )
+        source_two = _stable_evidence_source_id(
+            "TRANSCRIPT", 8, 22, 90.0, 120.0, quote_two
+        )
+        verification = {
+            "part_coverage": [
+                {"part_index": 1, "status": "supported", "missing_information": []},
+                {"part_index": 2, "status": "supported", "missing_information": []},
+            ],
+            "supported_points": [
+                {
+                    "part_index": 1,
+                    "claim": "Supervised learning uses labeled examples.",
+                    "source_id": source_one,
+                    "quote": quote_one,
+                },
+                {
+                    "part_index": 2,
+                    "claim": "Classification predicts categories.",
+                    "source_id": source_two,
+                    "quote": quote_two,
+                },
+            ],
+        }
+        answer = {
+            "evidence_status": "supported",
+            "part_answers": [
+                {
+                    "part_index": 1,
+                    "status": "supported",
+                    "answer": "Supervised learning uses labeled examples.",
+                    "supporting_evidence": [source_two],
+                },
+                {
+                    "part_index": 2,
+                    "status": "supported",
+                    "answer": "Classification predicts categories.",
+                    "supporting_evidence": [source_two],
+                },
+            ],
+            "explanation": "Both statements are grounded in the lecture.",
+            "visual_explanation": None,
+        }
+        audit = {
+            "all_claims_supported": True,
+            "all_question_parts_answered": True,
+            "conflicts_acknowledged": False,
+            "unsupported_claims": [],
+        }
+
+        with (
+            patch.object(service, "is_configured", return_value=True),
+            patch.object(
+                service,
+                "_generate_json_response",
+                side_effect=[
+                    json.dumps(verification),
+                    json.dumps(answer),
+                    json.dumps(audit),
+                ],
+            ),
+        ):
+            result = service.generate_rag_answer(
+                question="Explain supervised learning and classification.",
+                question_parts=[
+                    "Explain supervised learning.",
+                    "Explain classification.",
+                ],
+                video_title="Lecture",
+                evidence_chunks=[
+                    {
+                        "chunk_id": 21,
+                        "video_id": 8,
+                        "start_time": 60.0,
+                        "end_time": 90.0,
+                        "timestamp_formatted": "01:00",
+                        "text": quote_one,
+                    },
+                    {
+                        "chunk_id": 22,
+                        "video_id": 8,
+                        "start_time": 90.0,
+                        "end_time": 120.0,
+                        "timestamp_formatted": "01:30",
+                        "text": quote_two,
+                    },
+                ],
+            )
+
+        self.assertTrue(result["found_in_lecture"])
+        self.assertIn(quote_one, result["primary_evidence"])
+        self.assertEqual(
+            [source["chunk_id"] for source in result["evidence_sources"]],
+            [21, 22],
+        )
+        self.assertEqual(
+            [source["source_id"] for source in result["evidence_sources"]],
+            [source_one, source_two],
+        )
+
+    def test_one_stable_source_can_be_verified_for_multiple_parts(self):
+        service = CloudAIService()
+        quote = "A supervised model learns from labeled examples."
+        source_id = _stable_evidence_source_id(
+            "TRANSCRIPT", 8, 31, 10.0, 20.0, quote
+        )
+        verification = {
+            "part_coverage": [
+                {"part_index": 1, "status": "supported", "missing_information": []},
+                {"part_index": 2, "status": "supported", "missing_information": []},
+            ],
+            "supported_points": [
+                {
+                    "part_index": index,
+                    "claim": claim,
+                    "source_id": source_id,
+                    "quote": quote,
+                }
+                for index, claim in enumerate(
+                    [
+                        "A supervised model learns from labeled examples.",
+                        "Labeled examples are used during training.",
+                    ],
+                    start=1,
+                )
+            ],
+        }
+        answer = {
+            "evidence_status": "supported",
+            "part_answers": [
+                {
+                    "part_index": index,
+                    "status": "supported",
+                    "answer": text,
+                    "supporting_evidence": [source_id],
+                }
+                for index, text in enumerate(
+                    [
+                        "A supervised model learns from labeled examples.",
+                        "Labeled examples are used during training.",
+                    ],
+                    start=1,
+                )
+            ],
+            "explanation": "The same excerpt supports both parts.",
+            "visual_explanation": None,
+        }
+        audit = {
+            "all_claims_supported": True,
+            "all_question_parts_answered": True,
+            "conflicts_acknowledged": False,
+            "unsupported_claims": [],
+        }
+        evidence_chunk = {
+            "chunk_id": 31,
+            "video_id": 8,
+            "start_time": 10.0,
+            "end_time": 20.0,
+            "timestamp_formatted": "00:10",
+            "text": quote,
+        }
+
+        with (
+            patch.object(service, "is_configured", return_value=True),
+            patch.object(
+                service,
+                "_generate_json_response",
+                side_effect=[
+                    json.dumps(verification),
+                    json.dumps(answer),
+                    json.dumps(audit),
+                ],
+            ),
+        ):
+            result = service.generate_rag_answer(
+                question="Explain supervised learning and its training data.",
+                question_parts=[
+                    "Explain supervised learning.",
+                    "Describe its training data.",
+                ],
+                video_title="Lecture",
+                evidence_chunks=[evidence_chunk],
+            )
+
+        self.assertTrue(result["found_in_lecture"])
+        self.assertEqual(len(result["evidence_sources"]), 1)
+
+    def test_missing_citation_metadata_uses_part_verified_evidence(self):
+        service = CloudAIService()
+        quote = "The instructor defines spaced practice as reviewing across sessions."
+        source_id = _stable_evidence_source_id(
+            "TRANSCRIPT", 8, 51, 15.0, 30.0, quote
+        )
+        verification = {
+            "part_coverage": [
+                {"part_index": 1, "status": "supported", "missing_information": []}
+            ],
+            "supported_points": [
+                {
+                    "part_index": 1,
+                    "claim": "Spaced practice involves reviewing across sessions.",
+                    "source_id": source_id,
+                    "quote": quote,
+                }
+            ],
+        }
+        answer = {
+            "evidence_status": "supported",
+            "part_answers": [
+                {
+                    "part_index": 1,
+                    "status": "supported",
+                    "answer": "Spaced practice involves reviewing across sessions.",
+                }
+            ],
+            "explanation": "The answer is based on the verified excerpt.",
+            "visual_explanation": None,
+        }
+        audit = {
+            "all_claims_supported": True,
+            "all_question_parts_answered": True,
+            "conflicts_acknowledged": False,
+            "unsupported_claims": [],
+        }
+
+        with (
+            patch.object(service, "is_configured", return_value=True),
+            patch.object(
+                service,
+                "_generate_json_response",
+                side_effect=[
+                    json.dumps(verification),
+                    json.dumps(answer),
+                    json.dumps(audit),
+                ],
+            ),
+        ):
+            result = service.generate_rag_answer(
+                question="What is spaced practice?",
+                video_title="Lecture",
+                evidence_chunks=[
+                    {
+                        "chunk_id": 51,
+                        "video_id": 8,
+                        "start_time": 15.0,
+                        "end_time": 30.0,
+                        "timestamp_formatted": "00:15",
+                        "text": quote,
+                    }
+                ],
+            )
+
+        self.assertTrue(result["found_in_lecture"])
+        self.assertEqual(result["evidence_sources"][0]["source_id"], source_id)
+
+    def test_stable_transcript_source_id_is_independent_of_retrieval_order(self):
+        first = {
+            "video_id": 8,
+            "chunk_id": 41,
+            "start_time": 30.0,
+            "end_time": 45.0,
+            "text": "The instructor introduces the concept.",
+        }
+        second = {
+            "video_id": 8,
+            "chunk_id": 42,
+            "start_time": 45.0,
+            "end_time": 60.0,
+            "text": "The lecture gives an example.",
+        }
+
+        def source_id(chunk):
+            return _stable_evidence_source_id(
+                "TRANSCRIPT",
+                chunk["video_id"],
+                chunk["chunk_id"],
+                chunk["start_time"],
+                chunk["end_time"],
+                chunk["text"],
+            )
+
+        original_order = {source_id(chunk) for chunk in [first, second]}
+        reordered_with_duplicate = {
+            source_id(chunk) for chunk in [second, first, second]
+        }
+
+        self.assertEqual(original_order, reordered_with_duplicate)
+        self.assertEqual(len(reordered_with_duplicate), 2)
 
     def test_unsupported_part_is_called_out_without_losing_supported_parts(self):
         service = CloudAIService()

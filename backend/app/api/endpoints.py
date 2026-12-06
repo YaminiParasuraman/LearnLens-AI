@@ -46,6 +46,7 @@ from app.schemas.schemas import (
     VisualEvidenceResponse,
 )
 from app.utils.ffmpeg import get_video_duration, format_seconds
+from app.utils.frame_paths import resolve_frame_image_path
 from app.services.video_processor import video_processor
 from app.services.rag_service import rag_service
 from app.services.ai_service import (
@@ -261,14 +262,46 @@ async def get_frame_image(
         .first()
     )
     if not frame:
+        actual_frame = (
+            db.query(VideoFrame)
+            .filter(VideoFrame.id == frame_id)
+            .first()
+        )
+        if actual_frame:
+            logger.warning(
+                "Frame image request video mismatch requested_video_id=%s "
+                "frame_id=%s actual_video_id=%s",
+                video.id,
+                frame_id,
+                actual_frame.video_id,
+            )
+        else:
+            logger.info(
+                "Frame image request missing frame record video_id=%s frame_id=%s",
+                video.id,
+                frame_id,
+            )
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frame not found")
-    # The stored file_path points to the image on disk
-    from pathlib import Path
-
-    image_path = Path(frame.file_path)
-    if not image_path.is_file():
+    image_path = _resolve_frame_image_path(frame, video)
+    if image_path is None:
+        logger.warning(
+            "Frame image file missing video_id=%s frame_id=%s stored_path_is_set=%s",
+            video.id,
+            frame.id,
+            bool(frame.file_path),
+        )
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file not found")
     return FileResponse(str(image_path), media_type="image/jpeg")
+
+
+def _resolve_frame_image_path(frame: VideoFrame, video: Video) -> Optional[Path]:
+    return resolve_frame_image_path(
+        frame.file_path,
+        frame.filename,
+        video.id,
+        video.owner_user_id,
+    )
+
 
 def get_user_video_or_404(video_id: int, user: User, db: Session) -> Video:
     """Helper to verify that a video exists and belongs to the authenticated user."""
@@ -1370,8 +1403,60 @@ async def chat(
     5. Persist conversation/message.
     6. Build and return ChatResponse respecting toggles.
     """
-    # 1. Verify video belongs to user
+    logger.info(
+        "Chat request received request_video_id=%s conversation_id=%s",
+        request.video_id,
+        request.conversation_id if request.conversation_id is not None else "none",
+    )
+    # 1. Verify the explicitly selected video belongs to the user.
     video = get_user_video_or_404(request.video_id, current_user, db)
+    logger.info(
+        "Chat video resolved request_video_id=%s resolved_video_id=%s",
+        request.video_id,
+        video.id,
+    )
+    saved_preferences = {}
+    if current_user.preferences:
+        try:
+            saved_preferences = json.loads(current_user.preferences)
+        except Exception:
+            saved_preferences = {}
+
+    effective_answer_style = request.answer_style or saved_preferences.get("answerStyle") or "academic"
+    effective_answer_length = request.answer_length or saved_preferences.get("answerLength") or "medium"
+    effective_show_timestamps = (
+        request.show_timestamps
+        if request.show_timestamps is not None
+        else saved_preferences.get("showTimestamps", True)
+    )
+    effective_show_transcript = (
+        request.show_transcript_evidence
+        if request.show_transcript_evidence is not None
+        else saved_preferences.get("showTranscriptEvidence", True)
+    )
+    effective_show_visual = (
+        request.show_visual_evidence
+        if request.show_visual_evidence is not None
+        else saved_preferences.get("showVisualEvidence", True)
+    )
+    effective_language = request.language or saved_preferences.get("language") or "automatic"
+    effective_response_format = request.response_format or saved_preferences.get("responseFormat") or "paragraphs"
+    effective_learning_mode = request.learning_mode or saved_preferences.get("learningMode") or "study"
+    effective_include_examples = (
+        request.include_examples
+        if request.include_examples is not None
+        else saved_preferences.get("includeExamples", True)
+    )
+    effective_include_code = (
+        request.include_code_examples
+        if request.include_code_examples is not None
+        else saved_preferences.get("includeCodeExamples", False)
+    )
+    effective_explain_terms = (
+        request.explain_technical_terms
+        if request.explain_technical_terms is not None
+        else saved_preferences.get("explainTechnicalTerms", True)
+    )
     transcript_status = getattr(video, "transcript_status", "ready")
     if transcript_status in ("pending", "processing"):
         raise HTTPException(
@@ -1388,7 +1473,7 @@ async def chat(
     # Load context only from this user's conversation for the selected video.
     conv = None
     conversation_history: List[Dict[str, str]] = []
-    if request.conversation_id:
+    if request.conversation_id is not None:
         conv = (
             db.query(Conversation)
             .filter(Conversation.id == request.conversation_id, Conversation.user_id == current_user.id)
@@ -1396,6 +1481,28 @@ async def chat(
         )
         if conv and conv.video_id == video.id:
             conversation_history = _load_recent_conversation_context(db, conv.id)
+            logger.info(
+                "Chat conversation context loaded conversation_id=%s video_id=%s messages=%s",
+                conv.id,
+                video.id,
+                len(conversation_history),
+            )
+        elif conv:
+            logger.warning(
+                "Chat conversation video mismatch conversation_id=%s "
+                "conversation_video_id=%s selected_video_id=%s; starting a new conversation",
+                conv.id,
+                conv.video_id,
+                video.id,
+            )
+            conv = None
+        else:
+            logger.info(
+                "Chat conversation unavailable conversation_id=%s selected_video_id=%s; "
+                "starting a new conversation",
+                request.conversation_id,
+                video.id,
+            )
 
     if _is_quiz_generation_request(request.question):
         stage = "quiz generation"
@@ -1423,12 +1530,8 @@ async def chat(
             "answer": answer,
             "explanation": "Questions generated from the selected lecture.",
         }
-        include_ts = request.show_timestamps if request.show_timestamps is not None else True
-        include_transcript_evidence = (
-            request.show_transcript_evidence
-            if request.show_transcript_evidence is not None
-            else True
-        )
+        include_ts = effective_show_timestamps
+        include_transcript_evidence = effective_show_transcript
         conv, assistant_msg = _persist_chat_exchange(
             db=db,
             conversation=conv,
@@ -1496,7 +1599,7 @@ async def chat(
         # 3. Retrieve visual evidence only for questions that refer to visual content.
         stage = "visual evidence retrieval"
         visual_evidence = None
-        if request.show_visual_evidence and question_requests_visual_evidence(
+        if effective_show_visual and question_requests_visual_evidence(
             request.question,
             retrieval_question,
             *question_interpretation.question_parts,
@@ -1509,6 +1612,12 @@ async def chat(
                 threshold=0.50,
             )
             visual_evidence = visual_matches[0] if visual_matches else None
+        else:
+            logger.info(
+                "Chat stage=visual_evidence_retrieval video_id=%s retrieved_frames=0 "
+                "reason=not_requested_or_not_visual_question",
+                video.id,
+            )
 
         mismatched_transcript_video_evidence = sum(
             chunk.get("video_id") != request.video_id
@@ -1543,13 +1652,20 @@ async def chat(
             video_title=video.title,
             evidence_chunks=chunks,
             visual_evidence=visual_evidence,
-            answer_style=request.answer_style or "academic",
-            answer_length=request.answer_length or "medium",
-            show_timestamps=request.show_timestamps if request.show_timestamps is not None else True,
-            show_transcript_evidence=request.show_transcript_evidence if request.show_transcript_evidence is not None else True,
+            answer_style=effective_answer_style,
+            answer_length=effective_answer_length,
+            show_timestamps=effective_show_timestamps,
+            show_transcript_evidence=effective_show_transcript,
             retrieval_question=retrieval_question,
             conversation_history=conversation_history,
             question_parts=question_interpretation.question_parts,
+            video_id=video.id,
+            language=effective_language,
+            response_format=effective_response_format,
+            learning_mode=effective_learning_mode,
+            include_examples=effective_include_examples,
+            include_code_examples=effective_include_code,
+            explain_technical_terms=effective_explain_terms,
         )
     except GroqAPIError as error:
         _log_chat_failure(stage, error, video_id=request.video_id)
@@ -1631,6 +1747,7 @@ async def chat(
         video_title=video.title,
         sources=[
             ChatSourceResponse(
+                source_id=ch.get("source_id"),
                 chunk_id=ch["chunk_id"],
                 video_id=ch.get("video_id") or request.video_id,
                 video_title=video.title,
@@ -1658,7 +1775,7 @@ async def chat(
             relevance_score=None,
         )
         if visual_evidence
-        and request.show_visual_evidence
+        and effective_show_visual
         and visual_evidence_verified
         else None,
     )

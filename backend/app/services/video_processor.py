@@ -80,18 +80,54 @@ class VideoProcessorService:
         self._lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._progress_lock = threading.Lock()
+        self._executor_lock = threading.Lock()
         self._active_videos = set()
         self._active_frame_videos = set()
         self._last_recorded_progress = {}
         self._last_progress_heartbeat = {}
-        self._executor = __import__("concurrent.futures").futures.ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="video_worker"
-        )
-        self._task_executor = ThreadPoolExecutor(
-            max_workers=2,
-            thread_name_prefix="video_resource_worker",
-        )
+        self._executor = None
+        self._task_executor = None
+
+    def start(self):
+        with self._executor_lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="video_worker",
+                )
+            if self._task_executor is None:
+                self._task_executor = ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix="video_resource_worker",
+                )
+
+    def shutdown(self):
+        with self._executor_lock:
+            video_executor = self._executor
+            resource_executor = self._task_executor
+
+        # Drain video tasks first because they may still submit frame/OCR work.
+        if video_executor is not None:
+            video_executor.shutdown(wait=True)
+        if resource_executor is not None:
+            resource_executor.shutdown(wait=True)
+        with self._executor_lock:
+            if self._executor is video_executor:
+                self._executor = None
+            if self._task_executor is resource_executor:
+                self._task_executor = None
+
+    def _submit_video_task(self, function, *args, **kwargs):
+        self.start()
+        with self._executor_lock:
+            executor = self._executor
+        return executor.submit(function, *args, **kwargs)
+
+    def _submit_resource_task(self, function, *args, **kwargs):
+        self.start()
+        with self._executor_lock:
+            executor = self._task_executor
+        return executor.submit(function, *args, **kwargs)
 
     def _run_with_lock(
         self,
@@ -543,7 +579,7 @@ class VideoProcessorService:
             raise
         finally:
             db.close()
-        self._executor.submit(
+        self._submit_video_task(
             self._run_with_lock,
             video_id,
             frame_interval,
@@ -592,7 +628,7 @@ class VideoProcessorService:
             db.close()
 
         try:
-            self._task_executor.submit(
+            self._submit_resource_task(
                 self._run_frame_reextract,
                 video_id,
                 interval,
@@ -835,7 +871,7 @@ class VideoProcessorService:
                     db.rollback()
                     logger.warning(f"Failed to fetch YouTube metadata for {video_id}: {meta_err}")
                 if not reuse_frames:
-                    youtube_frames_future = self._task_executor.submit(
+                    youtube_frames_future = self._submit_resource_task(
                         self._process_youtube_frames,
                         video_id,
                         frame_interval,
@@ -1001,7 +1037,7 @@ class VideoProcessorService:
             interval = max(1, int(frame_interval))
             video_duration = video.duration or 60.0
             if not reuse_frames:
-                local_frames_future = self._task_executor.submit(
+                local_frames_future = self._submit_resource_task(
                     self._process_local_frames,
                     video_id,
                     video_path,

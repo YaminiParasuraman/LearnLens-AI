@@ -13,6 +13,8 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     is_active = Column(Integer, default=1)  # 1 = active, 0 = deactivated
     preferences = Column(Text, nullable=True)  # JSON-serialized user preferences dictionary
+    display_name = Column(String(255), nullable=True)
+    avatar_data = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     videos = relationship("Video", back_populates="owner", cascade="all, delete-orphan")

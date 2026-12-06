@@ -23,15 +23,40 @@ export const getInitialTheme = () => {
 export const DEFAULT_PREFERENCES = {
   theme: 'dark',
   accentColor: 'indigo',
+  fontSize: 'medium',
+  density: 'comfortable',
+  sidebarPreference: 'expanded',
+  reduceAnimations: false,
   answerStyle: 'academic',
   answerLength: 'medium',
+  language: 'automatic',
+  responseFormat: 'paragraphs',
+  learningMode: 'study',
+  includeExamples: true,
+  includeCodeExamples: false,
+  explainTechnicalTerms: true,
   showTimestamps: true,
   showTranscriptEvidence: true,
   showVisualEvidence: true,
   transcriptPreference: 'hybrid',
   frameInterval: '10',
   ocrPreference: true,
+  slideTextExtraction: true,
+  diagramDetection: true,
+  codeDetection: true,
+  audioTranscription: true,
+  autoLanguageDetection: true,
   enableNotifications: true,
+  processingCompleted: true,
+  processingFailed: true,
+  notesGenerated: true,
+  quizCompleted: true,
+  aiTaskCompleted: true,
+  aiTaskFailed: true,
+  securityAlerts: true,
+  inAppNotifications: true,
+  emailNotifications: false,
+  browserNotifications: false,
   processingCompletionAlerts: true,
   quizReminderAlerts: false,
   shareAnonymousAnalytics: false,
@@ -79,7 +104,9 @@ export function PreferencesProvider({ children }) {
     root.classList.add('theme-transitioning');
     root.classList.toggle('dark', isDark);
     root.dataset.theme = isDark ? 'dark' : 'light';
-    root.dataset.accent = accentColor || 'indigo';
+    const supportedAccents = ['indigo', 'purple', 'blue', 'emerald'];
+    root.dataset.accent = supportedAccents.includes(accentColor) ? accentColor : 'indigo';
+    root.style.colorScheme = isDark ? 'dark' : 'light';
 
     // Force layout flush so new theme styles are applied immediately without transition
     void root.offsetHeight;
@@ -100,6 +127,14 @@ export function PreferencesProvider({ children }) {
   useEffect(() => {
     applyTheme(preferences.theme, preferences.accentColor);
   }, [applyTheme, preferences.theme, preferences.accentColor]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.fontSize = preferences.fontSize || 'medium';
+    root.dataset.density = preferences.density || 'comfortable';
+    root.dataset.sidebarPreference = preferences.sidebarPreference || 'expanded';
+    root.classList.toggle('reduce-motion', Boolean(preferences.reduceAnimations));
+  }, [preferences.fontSize, preferences.density, preferences.sidebarPreference, preferences.reduceAnimations]);
 
   const refreshPreferences = useCallback(async () => {
     const initialTheme = getInitialTheme();

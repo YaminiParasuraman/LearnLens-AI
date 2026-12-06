@@ -93,7 +93,7 @@ export async function fetchCurrentUser(token) {
   return res.json();
 }
 
-export async function updateUserProfile({ full_name, email }) {
+export async function updateUserProfile({ full_name, email, display_name, avatar_data }) {
   const token = localStorage.getItem('learnlens_token');
   const res = await fetch(`${API_BASE}/auth/profile`, {
     method: 'PUT',
@@ -101,7 +101,7 @@ export async function updateUserProfile({ full_name, email }) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`
     },
-    body: JSON.stringify({ full_name, email })
+    body: JSON.stringify({ full_name, email, display_name, avatar_data })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to update profile' }));
@@ -170,6 +170,38 @@ export async function clearUserChatHistory() {
   const data = await res.json();
   notifyDataChanged('conversations');
   return data;
+}
+
+export async function fetchStorageSummary() {
+  const res = await fetch(`${API_BASE}/auth/storage`, {
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) throw new Error('Failed to load storage information');
+  return res.json();
+}
+
+export async function exportPersonalData() {
+  const res = await fetch(`${API_BASE}/auth/export`, {
+    headers: { ...getAuthHeader() }
+  });
+  if (!res.ok) throw new Error('Failed to export personal data');
+  return res.blob();
+}
+
+export async function deleteUserAccount({ password, confirmation = 'DELETE' }) {
+  const res = await fetch(`${API_BASE}/auth/account`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeader()
+    },
+    body: JSON.stringify({ password, confirmation })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to delete account' }));
+    throw new Error(err.detail || 'Failed to delete account');
+  }
+  return res.json();
 }
 
 // ─── Videos ─────────────────────────────────────────────

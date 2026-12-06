@@ -46,6 +46,12 @@ class TesseractOCRService:
     def is_available(self) -> bool:
         return self._available
 
+    def close(self):
+        with self._api_lock:
+            if self._api is not None:
+                self._api.End()
+                self._api = None
+
     def _get_api(self):
         if self._api is None:
             import tesserocr

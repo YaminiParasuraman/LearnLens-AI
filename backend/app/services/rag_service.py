@@ -14,6 +14,7 @@ from app.services.ai_service import (
     is_video_wide_summary_request,
 )
 from app.services.embedding_service import (
+    EMBEDDING_DIMENSION,
     EMBEDDING_MODEL,
     deserialize_embedding,
     embedding_service,
@@ -21,6 +22,7 @@ from app.services.embedding_service import (
 )
 from app.services.local_frame_description import describe_educational_frame
 from app.utils.ffmpeg import format_seconds
+from app.utils.frame_paths import resolve_frame_image_path
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +47,12 @@ def cosine_similarity(v1: List[float], v2: List[float]) -> float:
 
 
 def _frame_embedding_text(frame: VideoFrame) -> str:
-    if frame.visual_description:
-        return frame.visual_description
-    if frame.ocr_text:
-        return f"Educational slide text: {frame.ocr_text.strip()}"
-    return ""
+    parts = []
+    if frame.visual_description and frame.visual_description.strip():
+        parts.append(f"Visual description: {frame.visual_description.strip()}")
+    if frame.ocr_text and frame.ocr_text.strip():
+        parts.append(f"Educational slide text: {frame.ocr_text.strip()}")
+    return "\n".join(parts)
 
 
 def _aggregate_resource_status(statuses: List[str]) -> str:
@@ -124,7 +127,7 @@ class RAGService:
     CHUNK_MAX_SENTENCES = 5  # maximum number of transcript entries per chunk
     CHUNK_OVERLAP = 2         # number of overlapping entries between consecutive chunks
     RETRIEVAL_RELEVANCE_THRESHOLD = 0.30  # minimum cosine similarity to consider a chunk relevant
-    MAX_RETRIEVAL_CHUNKS = 5
+    MAX_RETRIEVAL_CHUNKS = 8
 
     @classmethod
     def chunk_transcripts(cls, transcripts: List[Transcript], max_duration_sec: float = 35.0) -> List[Dict[str, Any]]:
@@ -280,6 +283,24 @@ class RAGService:
             deserialize_embedding(chunk.embedding, chunk.text) is None
             for chunk in existing_chunks
         ):
+            if not existing_chunks:
+                logger.info(
+                    "RAG transcript retrieval video_id=%s chunks_available=0 "
+                    "reason=no_transcript_chunks",
+                    video_id,
+                )
+            else:
+                invalid_count = sum(
+                    deserialize_embedding(chunk.embedding, chunk.text) is None
+                    for chunk in existing_chunks
+                )
+                logger.warning(
+                    "RAG transcript retrieval video_id=%s chunks_available=%s "
+                    "invalid_or_missing_embeddings=%s action=reindex",
+                    video_id,
+                    len(existing_chunks),
+                    invalid_count,
+                )
             existing_chunks = cls.index_video_transcripts(video_id, db)
         logger.info(
             "RAG retrieval indexed chunks video_id=%s count=%s embedded=%s",
@@ -324,6 +345,13 @@ class RAGService:
             "RAG retrieval query variants video_id=%s count=%s",
             video_id,
             len(queries),
+        )
+        logger.info(
+            "RAG retrieval configuration video_id=%s embedding_model=%s "
+            "expected_dimensions=%s",
+            video_id,
+            EMBEDDING_MODEL,
+            EMBEDDING_DIMENSION,
         )
 
         # Batch embedding keeps multi-facet retrieval to one embedding API request.
@@ -643,15 +671,37 @@ class RAGService:
             logger.info(f"No frames found for video {video_id} to index.")
             return []
 
-        from pathlib import Path
+        video = db.query(Video).filter(Video.id == video_id).first()
+        owner_user_id = video.owner_user_id if video else None
         from app.services.ocr_service import ocr_service
 
         for frame in frame_records:
-            frame_path = Path(frame.file_path)
-            if not frame_path.is_file():
-                frame.description_status = "failed"
-                frame.description_error = "The stored frame image is missing."
-                frame.embedding_status = "skipped"
+            frame_path = resolve_frame_image_path(
+                frame.file_path,
+                frame.filename,
+                video_id,
+                owner_user_id,
+            )
+            if frame_path is None:
+                has_description = bool(
+                    frame.visual_description and frame.visual_description.strip()
+                )
+                has_ocr_text = bool(frame.ocr_text and frame.ocr_text.strip())
+                if has_description:
+                    frame.description_status = "ready"
+                    frame.description_error = None
+                elif not has_ocr_text:
+                    frame.description_status = "failed"
+                    frame.description_error = "The stored frame image is missing."
+                else:
+                    frame.description_status = "skipped"
+                    frame.description_error = None
+                if has_ocr_text:
+                    frame.ocr_status = "ready"
+                    frame.ocr_error = None
+                frame.embedding_status = (
+                    "pending" if has_description or has_ocr_text else "skipped"
+                )
                 frame.embedding_error = None
                 continue
 
@@ -684,10 +734,12 @@ class RAGService:
                             type(error).__name__,
                         )
 
-            if frame.description_status == "failed" and not retry_failed:
-                frame.visual_description = None
+            if frame.visual_description and frame.visual_description.strip():
+                frame.description_status = "ready"
+                frame.description_error = None
+            elif frame.description_status == "failed" and not retry_failed:
                 continue
-            if frame.description_status in ("pending", "processing") or (
+            elif frame.description_status in ("pending", "processing") or (
                 frame.description_status == "failed" and retry_failed
             ):
                 try:
@@ -767,7 +819,6 @@ class RAGService:
                     type(error).__name__,
                 )
 
-        video = db.query(Video).filter(Video.id == video_id).first()
         if video:
             video.ocr_status = _aggregate_resource_status(
                 [frame.ocr_status for frame in frame_records]
@@ -814,49 +865,105 @@ class RAGService:
         query: str,
         top_k: int = 1,
         db: Session = None,
-        threshold: float = 0.50
+        threshold: float = 0.35
     ) -> List[Dict[str, Any]]:
         """
         Retrieves video frames whose visual description semantically matches the student's question (Requirements 6 & 10).
         Enforces a relevance threshold so we NEVER claim a frame proves something it doesn't show.
         """
-        frames = db.query(VideoFrame).filter(
-            VideoFrame.video_id == video_id,
-            VideoFrame.embedding.isnot(None)
-        ).all()
-
-        if not frames:
-            return []
-
-        # Embed student question
         all_frames = (
             db.query(VideoFrame)
             .filter(VideoFrame.video_id == video_id)
+            .order_by(VideoFrame.timestamp.asc())
             .all()
         )
+        if not all_frames:
+            logger.info(
+                "RAG frame retrieval video_id=%s frames_available=0 frames_retrieved=0 "
+                "reason=no_frame_records",
+                video_id,
+            )
+            return []
+
+        searchable_frames = [
+            frame for frame in all_frames if _frame_embedding_text(frame).strip()
+        ]
+        video = db.query(Video).filter(Video.id == video_id).first()
+        owner_user_id = video.owner_user_id if video else None
+        ocr_frames = sum(bool(frame.ocr_text and frame.ocr_text.strip()) for frame in all_frames)
+        missing_image_frames = sum(
+            resolve_frame_image_path(
+                frame.file_path,
+                frame.filename,
+                video_id,
+                owner_user_id,
+            )
+            is None
+            for frame in all_frames
+        )
+        if not searchable_frames:
+            logger.info(
+                "RAG frame retrieval video_id=%s frames_available=%s "
+                "ocr_evidence_available=%s frames_retrieved=0 reason=no_stored_frame_text",
+                video_id,
+                len(all_frames),
+                ocr_frames,
+            )
+            return []
+
         stale_frames = [
-            frame for frame in all_frames
-            if frame.embedding_status not in ("failed", "skipped")
-            and deserialize_embedding(
+            frame for frame in searchable_frames
+            if deserialize_embedding(
                 frame.embedding,
                 _frame_embedding_text(frame),
             ) is None
         ]
         if stale_frames:
+            logger.info(
+                "RAG frame embeddings stale video_id=%s searchable_frames=%s "
+                "invalid_or_missing_embeddings=%s model=%s action=reindex",
+                video_id,
+                len(searchable_frames),
+                len(stale_frames),
+                EMBEDDING_MODEL,
+            )
             cls.index_video_frames(video_id, db)
-            frames = [
-                frame for frame in all_frames
-                if frame.embedding_status == "ready"
+            all_frames = (
+                db.query(VideoFrame)
+                .filter(VideoFrame.video_id == video_id)
+                .order_by(VideoFrame.timestamp.asc())
+                .all()
+            )
+            searchable_frames = [
+                frame for frame in all_frames if _frame_embedding_text(frame).strip()
             ]
 
-        if not frames:
-            return []
-
-        query_embedding = embedding_service.generate_embeddings([query])[0]
-
+        frames = [
+            frame for frame in searchable_frames
+            if deserialize_embedding(
+                frame.embedding,
+                _frame_embedding_text(frame),
+            ) is not None
+        ]
         scored_frames = []
-        for frame in frames:
+        if frames:
             try:
+                query_embeddings = embedding_service.generate_embeddings([query])
+                if len(query_embeddings) != 1:
+                    raise RuntimeError(
+                        "The embedding model returned an unexpected query result count."
+                    )
+                query_embedding = query_embeddings[0]
+            except Exception:
+                logger.exception(
+                    "RAG frame retrieval query embedding failed video_id=%s "
+                    "model=%s searchable_frames=%s",
+                    video_id,
+                    EMBEDDING_MODEL,
+                    len(searchable_frames),
+                )
+                raise
+            for frame in frames:
                 frame_emb = deserialize_embedding(
                     frame.embedding,
                     _frame_embedding_text(frame),
@@ -864,7 +971,6 @@ class RAGService:
                 if frame_emb is None:
                     continue
                 sim = cosine_similarity(query_embedding, frame_emb)
-                # Only include frames that meet or exceed the relevance threshold (Requirement 10)
                 if sim >= threshold:
                     scored_frames.append({
                         "frame_id": frame.id,
@@ -873,16 +979,64 @@ class RAGService:
                         "timestamp": frame.timestamp,
                         "timestamp_formatted": frame.timestamp_formatted,
                         "filename": frame.filename,
-                        "image_url": f"/api/videos/{video_id}/frames/{frame.id}/image",
+                        "image_url": f"/api/videos/{frame.video_id}/frames/{frame.id}/image",
                         "visual_description": frame.visual_description,
                         "ocr_text": frame.ocr_text,
                         "relevance_score": round(sim, 4)
                     })
-            except Exception as e:
-                logger.debug(f"Error computing frame similarity: {e}")
+
+        retrieval_method = "semantic"
+        if not scored_frames:
+            query_terms = set(_retrieval_terms(query))
+            if query_terms:
+                for frame in searchable_frames:
+                    frame_terms = set(_retrieval_terms(_frame_embedding_text(frame)))
+                    overlap = len(query_terms & frame_terms)
+                    lexical_score = overlap / max(1, min(len(query_terms), len(frame_terms)))
+                    if lexical_score >= threshold:
+                        scored_frames.append({
+                            "frame_id": frame.id,
+                            "frame_index": frame.frame_index,
+                            "video_id": frame.video_id,
+                            "timestamp": frame.timestamp,
+                            "timestamp_formatted": frame.timestamp_formatted,
+                            "filename": frame.filename,
+                            "image_url": f"/api/videos/{frame.video_id}/frames/{frame.id}/image",
+                            "visual_description": frame.visual_description,
+                            "ocr_text": frame.ocr_text,
+                            "relevance_score": round(lexical_score, 4),
+                        })
+                retrieval_method = "lexical_fallback"
 
         scored_frames.sort(key=lambda x: x["relevance_score"], reverse=True)
-        return scored_frames[:max(1, top_k)]
+        results = scored_frames[:max(1, top_k)]
+        logger.info(
+            "RAG frame retrieval video_id=%s frames_available=%s searchable_frames=%s "
+            "frames_with_embeddings=%s ocr_evidence_available=%s missing_image_files=%s "
+            "frames_retrieved=%s method=%s threshold=%.4f top_scores=%s",
+            video_id,
+            len(all_frames),
+            len(searchable_frames),
+            len(frames),
+            ocr_frames,
+            missing_image_frames,
+            len(results),
+            retrieval_method if results else "none",
+            threshold,
+            [frame["relevance_score"] for frame in scored_frames[:5]],
+        )
+        if not results:
+            reason = (
+                "no_semantic_or_lexical_match"
+                if frames
+                else "no_valid_embeddings_and_no_matchable_frame_text"
+            )
+            logger.info(
+                "RAG frame retrieval returned zero results video_id=%s reason=%s",
+                video_id,
+                reason,
+            )
+        return results
 
     @classmethod
     def answer_question(
@@ -931,9 +1085,9 @@ class RAGService:
         visual_matches = cls.retrieve_relevant_frames(
             video_id=video_id,
             query=retrieval_question,
-            top_k=1,
+            top_k=3,
             db=db,
-            threshold=0.50,
+            threshold=0.35,
         )
         best_visual = visual_matches[0] if visual_matches else None
 
@@ -949,6 +1103,7 @@ class RAGService:
             show_transcript_evidence=show_transcript_evidence,
             retrieval_question=retrieval_question,
             question_parts=question_interpretation.question_parts,
+            video_id=video_id,
         )
 
         found = ai_res.get("found_in_lecture", True)

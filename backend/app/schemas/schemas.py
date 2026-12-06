@@ -22,6 +22,8 @@ class UserResponse(BaseModel):
     email: str
     is_active: int
     preferences: Optional[str] = None
+    display_name: Optional[str] = None
+    avatar_data: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -31,6 +33,8 @@ class UserResponse(BaseModel):
 class UserProfileUpdate(BaseModel):
     full_name: Optional[str] = None
     email: Optional[str] = None
+    display_name: Optional[str] = None
+    avatar_data: Optional[str] = None
 
 
 class UserPasswordUpdate(BaseModel):
@@ -40,6 +44,11 @@ class UserPasswordUpdate(BaseModel):
 
 class UserPreferencesUpdate(BaseModel):
     preferences: Dict[str, Any]
+
+
+class UserDeleteRequest(BaseModel):
+    password: str
+    confirmation: str
 
 
 class TokenResponse(BaseModel):
@@ -237,14 +246,21 @@ class ChatRequest(BaseModel):
     question: str
     top_k: Optional[int] = 3
     conversation_id: Optional[int] = None
-    answer_style: Optional[str] = "academic"
-    answer_length: Optional[str] = "medium"
-    show_timestamps: Optional[bool] = True
-    show_transcript_evidence: Optional[bool] = True
-    show_visual_evidence: Optional[bool] = True
+    answer_style: Optional[str] = None
+    answer_length: Optional[str] = None
+    show_timestamps: Optional[bool] = None
+    show_transcript_evidence: Optional[bool] = None
+    show_visual_evidence: Optional[bool] = None
+    language: Optional[str] = None
+    response_format: Optional[str] = None
+    learning_mode: Optional[str] = None
+    include_examples: Optional[bool] = None
+    include_code_examples: Optional[bool] = None
+    explain_technical_terms: Optional[bool] = None
 
 
 class ChatSourceResponse(BaseModel):
+    source_id: Optional[str] = None
     chunk_id: int
     video_id: int
     video_title: str

@@ -2,11 +2,25 @@
 Authentication API endpoints: Register, Login, and Get Current User.
 """
 import re
+import json
+import os
+import shutil
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_user
-from app.models.models import User
+from app.models.models import (
+    User,
+    Video,
+    Conversation,
+    Message,
+    Transcript,
+    TranscriptChunk,
+    VideoFrame,
+    StudyNote,
+    Quiz,
+    ProcessingJob,
+)
 from app.schemas.schemas import (
     UserCreate, 
     UserLogin, 
@@ -14,9 +28,11 @@ from app.schemas.schemas import (
     TokenResponse,
     UserProfileUpdate,
     UserPasswordUpdate,
-    UserPreferencesUpdate
+    UserPreferencesUpdate,
+    UserDeleteRequest,
 )
 from app.core.security import hash_password, verify_password, create_access_token
+from app.core.config import settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -164,6 +180,24 @@ def update_profile(
             )
         current_user.email = email
 
+    if profile_data.display_name is not None:
+        display_name = profile_data.display_name.strip()
+        if len(display_name) > 255:
+            raise HTTPException(status_code=400, detail="Display name must be 255 characters or fewer.")
+        current_user.display_name = display_name or None
+
+    if profile_data.avatar_data is not None:
+        avatar = profile_data.avatar_data
+        if avatar and not (
+            avatar.startswith("data:image/jpeg;base64,")
+            or avatar.startswith("data:image/png;base64,")
+            or avatar.startswith("data:image/webp;base64,")
+        ):
+            raise HTTPException(status_code=400, detail="Profile picture must be a JPG, PNG or WebP image.")
+        if len(avatar) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Profile picture is too large.")
+        current_user.avatar_data = avatar or None
+
     db.commit()
     db.refresh(current_user)
     return current_user
@@ -207,10 +241,72 @@ def update_user_preferences(
     current_user: User = Depends(get_current_user)
 ):
     """Save all user platform settings associated strictly with their account."""
-    import json
-    current_user.preferences = json.dumps(pref_data.preferences)
+    allowed_themes = {"light", "dark", "system"}
+    allowed_accents = {"indigo", "purple", "blue", "emerald"}
+    allowed_answer_styles = {
+        "simple", "academic", "beginner", "technical", "exam",
+        "conversational", "exam_focused",
+    }
+    allowed_answer_lengths = {"short", "medium", "detailed"}
+    allowed_languages = {"automatic", "english", "tamil", "auto", "en"}
+    allowed_response_formats = {"paragraphs", "bullets", "structured"}
+    allowed_learning_modes = {"study", "quick", "deep", "coding"}
+    allowed_transcript_sources = {
+        "captions", "whisper", "hybrid",
+        "youtube_captions", "whisper_cloud", "youtube", "cloud",
+    }
+    allowed_intervals = {5, 10, 15, 30, 60}
+
+    preferences = pref_data.preferences
+    if "theme" in preferences and preferences["theme"] not in allowed_themes:
+        raise HTTPException(status_code=400, detail="Invalid theme preference.")
+    if "accentColor" in preferences and preferences["accentColor"] not in allowed_accents:
+        raise HTTPException(status_code=400, detail="Invalid accent preference.")
+    if "answerStyle" in preferences and preferences["answerStyle"] not in allowed_answer_styles:
+        raise HTTPException(status_code=400, detail="Invalid AI answer style.")
+    if "answerLength" in preferences and preferences["answerLength"] not in allowed_answer_lengths:
+        raise HTTPException(status_code=400, detail="Invalid AI answer length.")
+    if "language" in preferences and preferences["language"] not in allowed_languages:
+        raise HTTPException(status_code=400, detail="Invalid response language.")
+    if "responseFormat" in preferences and preferences["responseFormat"] not in allowed_response_formats:
+        raise HTTPException(status_code=400, detail="Invalid response format.")
+    if "learningMode" in preferences and preferences["learningMode"] not in allowed_learning_modes:
+        raise HTTPException(status_code=400, detail="Invalid learning mode.")
+    if "transcriptPreference" in preferences and preferences["transcriptPreference"] not in allowed_transcript_sources:
+        raise HTTPException(status_code=400, detail="Invalid transcript source.")
+    if "frameInterval" in preferences:
+        try:
+            interval = int(preferences["frameInterval"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid frame interval.")
+        if interval not in allowed_intervals:
+            raise HTTPException(status_code=400, detail="Frame interval must be 5, 10, 15, 30 or 60 seconds.")
+        preferences["frameInterval"] = str(interval)
+
+    boolean_keys = (
+        "showTimestamps", "showTranscriptEvidence", "showVisualEvidence",
+        "ocrPreference", "slideTextExtraction", "diagramDetection", "codeDetection",
+        "audioTranscription", "autoLanguageDetection", "enableNotifications",
+        "processingCompleted", "processingFailed", "notesGenerated",
+        "quizCompleted", "aiTaskCompleted", "aiTaskFailed", "securityAlerts",
+        "inAppNotifications", "emailNotifications", "browserNotifications",
+        "includeExamples", "includeCodeExamples", "explainTechnicalTerms",
+        "reduceAnimations", "shareAnonymousAnalytics",
+    )
+    for key in boolean_keys:
+        if key in preferences and not isinstance(preferences[key], bool):
+            raise HTTPException(status_code=400, detail=f"{key} must be true or false.")
+
+    existing = {}
+    if current_user.preferences:
+        try:
+            existing = json.loads(current_user.preferences)
+        except Exception:
+            existing = {}
+    merged = {**existing, **preferences}
+    current_user.preferences = json.dumps(merged)
     db.commit()
-    return {"message": "Preferences saved successfully.", "preferences": pref_data.preferences}
+    return {"message": "Preferences saved successfully.", "preferences": merged}
 
 
 @router.post("/clear-history")
@@ -235,3 +331,136 @@ def clear_user_history(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to clear history: {str(e)}")
+
+
+@router.get("/storage")
+def get_storage_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return measurable storage statistics for the authenticated user's data."""
+    videos = db.query(Video).filter(Video.owner_user_id == current_user.id).all()
+    video_ids = [video.id for video in videos]
+    frame_count = (
+        db.query(VideoFrame).filter(VideoFrame.video_id.in_(video_ids)).count()
+        if video_ids else 0
+    )
+    chunk_count = (
+        db.query(TranscriptChunk).filter(TranscriptChunk.video_id.in_(video_ids)).count()
+        if video_ids else 0
+    )
+    recorded_video_bytes = sum(int(video.file_size or 0) for video in videos)
+    frame_bytes = 0
+    frames_root = settings.frames_path / str(current_user.id)
+    if frames_root.exists():
+        for root, _, filenames in os.walk(frames_root):
+            frame_bytes += sum(
+                os.path.getsize(os.path.join(root, name))
+                for name in filenames
+                if os.path.isfile(os.path.join(root, name))
+            )
+    uploaded_file_bytes = 0
+    for video in videos:
+        if video.file_path and os.path.isfile(video.file_path):
+            try:
+                uploaded_file_bytes += os.path.getsize(video.file_path)
+            except OSError:
+                pass
+    duration_seconds = sum(float(video.duration or 0) for video in videos)
+    return {
+        "uploadedVideos": len(videos),
+        "totalDurationSeconds": duration_seconds,
+        "extractedFrames": frame_count,
+        "transcriptChunks": chunk_count,
+        "databaseStorageAvailable": False,
+        "videoFileBytes": max(recorded_video_bytes, uploaded_file_bytes),
+        "frameFileBytes": frame_bytes,
+        "measuredFileBytes": max(recorded_video_bytes, uploaded_file_bytes) + frame_bytes,
+    }
+
+
+@router.get("/export")
+def export_personal_data(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export the authenticated user's profile and associated application data as JSON."""
+    videos = db.query(Video).filter(Video.owner_user_id == current_user.id).all()
+    video_ids = [video.id for video in videos]
+    conversations = (
+        db.query(Conversation).filter(Conversation.user_id == current_user.id).all()
+    )
+    messages = []
+    for conversation in conversations:
+        for message in db.query(Message).filter(Message.conversation_id == conversation.id).all():
+            messages.append({
+                "conversationId": conversation.id,
+                "sender": message.sender,
+                "text": message.text,
+                "evidenceTimestamp": message.evidence_timestamp,
+                "evidenceText": message.evidence_text,
+                "createdAt": message.created_at.isoformat() if message.created_at else None,
+            })
+
+    try:
+        preferences = json.loads(current_user.preferences) if current_user.preferences else {}
+    except Exception:
+        preferences = {}
+
+    return {
+        "profile": {
+            "fullName": current_user.full_name,
+            "displayName": current_user.display_name,
+            "email": current_user.email,
+            "createdAt": current_user.created_at.isoformat() if current_user.created_at else None,
+        },
+        "preferences": preferences,
+        "videos": [
+            {
+                "id": video.id,
+                "title": video.title,
+                "durationSeconds": video.duration,
+                "createdAt": video.created_at.isoformat() if video.created_at else None,
+            }
+            for video in videos
+        ],
+        "conversations": [
+            {
+                "id": conversation.id,
+                "videoId": conversation.video_id,
+                "title": conversation.title,
+                "createdAt": conversation.created_at.isoformat() if conversation.created_at else None,
+            }
+            for conversation in conversations
+        ],
+        "messages": messages,
+    }
+
+
+@router.delete("/account")
+def delete_account(
+    request: UserDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Permanently delete the authenticated user's account and associated data."""
+    if request.confirmation.strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail='Type DELETE to confirm account deletion.')
+    if not verify_password(request.password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="The password you entered is incorrect.")
+
+    try:
+        videos = db.query(Video).filter(Video.owner_user_id == current_user.id).all()
+        for video in videos:
+            video_folder = settings.frames_path / str(current_user.id) / str(video.id)
+            if video_folder.exists():
+                shutil.rmtree(video_folder, ignore_errors=True)
+            if video.file_path and os.path.isfile(video.file_path):
+                os.remove(video.file_path)
+
+        db.delete(current_user)
+        db.commit()
+        return {"message": "Account and associated data deleted successfully."}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to delete the account.")

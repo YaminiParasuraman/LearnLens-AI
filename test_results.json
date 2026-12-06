@@ -1,0 +1,170 @@
+[
+  {
+    "num": 8,
+    "title": "Register a new user",
+    "expected": "Status 201 + access_token + user data",
+    "actual": "Status 201, User: user_408333@test.com",
+    "status": "PASS"
+  },
+  {
+    "num": 9,
+    "title": "Register using an existing email",
+    "expected": "Status 409 Conflict with duplicate email message",
+    "actual": "Status 409, Detail: An account with this email address already exists. Please sign in instead.",
+    "status": "PASS"
+  },
+  {
+    "num": 10,
+    "title": "Submit mismatched/empty password validation",
+    "expected": "Rejects with validation error",
+    "actual": "Status 422",
+    "status": "PASS"
+  },
+  {
+    "num": 11,
+    "title": "Submit a weak password (< 8 chars)",
+    "expected": "Status 400/422 detailing password strength rules",
+    "actual": "Status 422, Detail: [{'type': 'string_too_short', 'loc': ['body', 'password'], 'msg': 'String should have at least 6 characters', 'input': 'short', 'ctx': {'min_length': 6}}]",
+    "status": "PASS"
+  },
+  {
+    "num": 12,
+    "title": "Submit empty fields during registration",
+    "expected": "Status 400/422 validation failure",
+    "actual": "Status 422",
+    "status": "PASS"
+  },
+  {
+    "num": 1,
+    "title": "Login with valid credentials",
+    "expected": "Status 200 with JWT access_token",
+    "actual": "Status 200, Token type: bearer",
+    "status": "PASS"
+  },
+  {
+    "num": 2,
+    "title": "Login with an incorrect password",
+    "expected": "Status 401 Unauthorized",
+    "actual": "Status 401, Detail: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 3,
+    "title": "Login with an invalid email",
+    "expected": "Status 401 Unauthorized",
+    "actual": "Status 401, Detail: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 4,
+    "title": "Login with empty fields",
+    "expected": "Status 401 or 422 rejecting blank login",
+    "actual": "Status 401, Detail: Invalid email or password.",
+    "status": "PASS"
+  },
+  {
+    "num": 5,
+    "title": "Restore session on refresh (/api/auth/me)",
+    "expected": "Status 200 restoring logged-in user profile",
+    "actual": "Status 200, User: Original Test User",
+    "status": "PASS"
+  },
+  {
+    "num": 6,
+    "title": "Access dashboard/me without logging in",
+    "expected": "Status 401 Unauthorized",
+    "actual": "Status 401, Detail: Not authenticated",
+    "status": "PASS"
+  },
+  {
+    "num": 7,
+    "title": "Logout clears session & blocks protected endpoints",
+    "expected": "Status 401 without auth token",
+    "actual": "Status 401",
+    "status": "PASS"
+  },
+  {
+    "num": 13,
+    "title": "Load existing user settings",
+    "expected": "Status 200 returning user preferences dictionary",
+    "actual": "Status 200, Data: {}",
+    "status": "PASS"
+  },
+  {
+    "num": 14,
+    "title": "Update the profile name",
+    "expected": "Status 200 returning updated full_name",
+    "actual": "Status 200, Name: Alex Mercer Updated",
+    "status": "PASS"
+  },
+  {
+    "num": 15,
+    "title": "Change the password securely",
+    "expected": "Status 200 password updated",
+    "actual": "Status 200, Message: Password updated successfully.",
+    "status": "PASS"
+  },
+  {
+    "num": 16,
+    "title": "Change the theme preference",
+    "expected": "Status 200 with theme set to light",
+    "actual": "Status 200, Theme: light",
+    "status": "PASS"
+  },
+  {
+    "num": 17,
+    "title": "Change AI answer preferences",
+    "expected": "Status 200 with updated AI style & length",
+    "actual": "Status 200, Style: conversational",
+    "status": "PASS"
+  },
+  {
+    "num": 18,
+    "title": "Change video processing preferences",
+    "expected": "Status 200 with frameInterval=60 and ocrPreference=False",
+    "actual": "Status 200, Interval: 60",
+    "status": "PASS"
+  },
+  {
+    "num": 19,
+    "title": "Save settings and verify fresh load",
+    "expected": "Status 200 with all saved preference values intact",
+    "actual": "Status 200, Loaded: {'theme': 'light', 'accentColor': 'purple', 'answerStyle': 'conversational', 'answerLength': 'short', 'showTimestamps': True, 'showTranscriptEvidence': True, 'showVisualEvidence': True, 'transcriptPreference': 'whisper_cloud', 'frameInterval': '60', 'ocrPreference': False, 'enableNotifications': False, 'processingCompletionAlerts': True, 'quizReminderAlerts': True, 'shareAnonymousAnalytics': False}",
+    "status": "PASS"
+  },
+  {
+    "num": 20,
+    "title": "Verify settings persist across re-login",
+    "expected": "Status 200 matching settings in new session",
+    "actual": "Status 200, Theme: light",
+    "status": "PASS"
+  },
+  {
+    "num": 21,
+    "title": "Verify passwords are cryptographically hashed",
+    "expected": "PBKDF2-HMAC-SHA256 hash stored, plain-text never saved",
+    "actual": "Hash format: pbkdf2_sha256$260000$8b7d... Length: 118",
+    "status": "PASS"
+  },
+  {
+    "num": 22,
+    "title": "Verify settings isolation between different users",
+    "expected": "Each user receives strictly their own scoped preferences",
+    "actual": "User1 Theme: light, User2 Theme: dark",
+    "status": "PASS"
+  },
+  {
+    "num": 23,
+    "title": "Verify protected endpoints reject unauthenticated calls",
+    "expected": "All 6 protected auth endpoints return 401 Unauthorized",
+    "actual": "All rejected: True",
+    "status": "PASS"
+  },
+  {
+    "num": 24,
+    "title": "Verify expired/invalid tokens are rejected",
+    "expected": "Status 401 Invalid or expired token",
+    "actual": "Status 401, Detail: Invalid or expired token",
+    "status": "PASS"
+  }
+]
