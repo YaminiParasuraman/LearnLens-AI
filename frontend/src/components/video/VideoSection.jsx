@@ -28,7 +28,8 @@ import {
   retryVideoProcessing,
   getVideoStreamUrl,
   deleteVideo,
-  subscribeToDataChanges
+  subscribeToDataChanges,
+  notifyDataChanged
 } from '../../services/api';
 
 function getYouTubeEmbedUrl(url, seekSeconds = null) {
@@ -78,7 +79,7 @@ function StatusBadge({ status }) {
   );
 }
 
-export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSelect, onVideoDeleted, onNavigate, externalVideoId = null }) {
+export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSelect, onVideoDeleted, onNavigate, externalVideoId = null, isActive = true }) {
   const [activeTab, setActiveTab] = useState('transcript');
   const [selectedTimestamp, setSelectedTimestamp] = useState(null);
   const [videos, setVideos] = useState([]);
@@ -129,6 +130,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
 
   // Load video list
   useEffect(() => {
+    if (!isActive) return undefined;
     let cancelled = false;
     let requestId = 0;
     const load = async () => {
@@ -160,7 +162,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
       cancelled = true;
       unsubscribe();
     };
-  }, [reloadNonce]);
+  }, [reloadNonce, isActive]);
 
   // Sync external video selection from TopNav search/notifications
   useEffect(() => {
@@ -201,11 +203,11 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
     return () => {
       cancelled = true;
     };
-  }, [selectedVideo?.id, selectedVideo?.status]);
+  }, [selectedVideo?.id]);
 
   // Poll processing progress and refresh newly extracted frames.
   useEffect(() => {
-    if (!selectedVideo) {
+    if (!isActive || !selectedVideo) {
       setProcessingDuration(null);
       return;
     }
@@ -322,6 +324,14 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
                 }
               : current
           );
+          if (resourceStateChanged) {
+            notifyDataChanged('video-status', {
+              videoId: selectedVideo.id,
+              status: nextVideoStatus,
+              transcript_status: nextTranscriptStatus,
+              frames_status: nextFramesStatus
+            });
+          }
           setVideos((current) =>
             current.map((video) =>
               Number(video.id) === Number(selectedVideo.id)
@@ -369,6 +379,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
       clearInterval(pollTimer);
     };
   }, [
+    isActive,
     selectedVideo?.id,
     selectedVideo?.status,
     selectedVideo?.created_at,

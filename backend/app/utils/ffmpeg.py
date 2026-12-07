@@ -1,9 +1,18 @@
+import math
+import os
+import platform
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
 import threading
+import time
+from collections import deque
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Callable
+
+from PIL import Image, UnidentifiedImageError
 
 try:
     import imageio_ffmpeg
@@ -93,6 +102,7 @@ def extract_frames(
     max_width: Optional[int] = None,
     duration_seconds: Optional[float] = None,
     progress_callback: Optional[Callable[[float], None]] = None,
+    timeout_seconds: float = 4 * 60 * 60,
 ) -> List[Dict[str, Any]]:
     """
     Extracts one frame at every requested interval, starting at timestamp zero.
@@ -104,85 +114,257 @@ def extract_frames(
 
     ffmpeg_bin = get_ffmpeg_binary()
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    for existing_frame in output_dir.glob("frame_*.jpg"):
-        existing_frame.unlink()
-
-    frame_pattern = output_dir / "frame_%04d.jpg"
     vf_filter = f"fps=1/{interval_seconds},scale='min({max_width},iw)':-2"
+    duration = duration_seconds or (
+        get_video_duration(video_path) if progress_callback else None
+    )
+    expected_frame_count = (
+        math.ceil(duration / interval_seconds)
+        if duration is not None and duration > 0
+        else None
+    )
+    saved_partial_frames = {}
+    last_error = None
 
-    cmd = [
-        ffmpeg_bin,
-        "-y",
-        *(["-progress", "pipe:1", "-nostats"] if progress_callback else []),
-        "-i", str(video_path),
-        "-vf", vf_filter,
-        "-q:v", "3",            # clear JPEG frames at a practical file size
-        str(frame_pattern)
-    ]
-    if progress_callback:
-        duration = duration_seconds or get_video_duration(video_path)
-        stderr_output = []
-        with subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        ) as process:
-            stderr_reader = threading.Thread(
-                target=lambda: stderr_output.append(process.stderr.read()),
-                daemon=True,
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory(
+            prefix=".frame-extraction-",
+            dir=output_dir,
+        ) as staging_dir:
+            frame_pattern = Path(staging_dir) / "frame_%04d.jpg"
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                *(["-progress", "pipe:1", "-nostats"] if progress_callback else []),
+                "-i", str(video_path),
+                "-vf", vf_filter,
+                "-q:v", "3",
+                str(frame_pattern),
+            ]
+            return_code, stderr, timed_out, callback_error = _run_frame_extraction(
+                cmd,
+                timeout_seconds=timeout_seconds,
+                duration=duration,
+                progress_callback=progress_callback,
             )
-            stderr_reader.start()
-            try:
-                for line in process.stdout:
-                    key, separator, value = line.strip().partition("=")
-                    if not separator:
-                        continue
-                    if key == "out_time_us" and duration and duration > 0:
-                        try:
-                            elapsed_seconds = int(value) / 1_000_000
-                        except ValueError:
-                            continue
-                        progress_callback(max(0.0, min(1.0, elapsed_seconds / duration)))
-                    elif key == "progress" and value == "end":
-                        progress_callback(1.0)
-                return_code = process.wait()
-            except Exception:
-                process.kill()
-                process.wait()
-                raise
-            finally:
-                stderr_reader.join()
-        if return_code != 0:
-            raise RuntimeError(f"FFmpeg frame extraction failed: {''.join(stderr_output)[-1000:]}")
-    else:
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode != 0:
-            details = result.stderr.decode("utf-8", errors="replace")[-1000:]
-            raise RuntimeError(f"FFmpeg frame extraction failed: {details}")
+            staged_metadata = _discover_valid_frames(
+                Path(staging_dir),
+                interval_seconds,
+            )
+            if callback_error is not None:
+                raise callback_error
 
-    extracted_files = sorted(output_dir.glob("frame_*.jpg"))
-    if not extracted_files:
-        raise RuntimeError("FFmpeg completed without extracting any video frames.")
+            actual_indices = {
+                frame["frame_index"] for frame in staged_metadata
+            }
+            expected_indices_present = (
+                expected_frame_count is None
+                or set(range(1, expected_frame_count + 1)).issubset(actual_indices)
+            )
+            extraction_complete = (
+                return_code == 0
+                and staged_metadata
+                and expected_indices_present
+            )
+            if extraction_complete:
+                published = _publish_frames(staged_metadata, output_dir)
+                published_names = {frame["filename"] for frame in published}
+                for existing_frame in output_dir.glob("frame_*.jpg"):
+                    if existing_frame.name not in published_names:
+                        existing_frame.unlink()
+                if progress_callback:
+                    progress_callback(1.0)
+                return published
 
+            if staged_metadata:
+                published = _publish_frames(staged_metadata, output_dir)
+                saved_partial_frames.update({
+                    frame["frame_index"]: frame for frame in published
+                })
+
+            if timed_out:
+                message = f"FFmpeg frame extraction timed out after {timeout_seconds:g} seconds."
+            elif return_code != 0:
+                message = f"FFmpeg frame extraction failed: {stderr[-1000:]}"
+            elif expected_frame_count is not None and not expected_indices_present:
+                message = (
+                    "FFmpeg produced "
+                    f"{len(staged_metadata)} valid frames; expected at least "
+                    f"{expected_frame_count}."
+                )
+            else:
+                message = "FFmpeg completed without producing any valid JPEG frames."
+            last_error = FrameExtractionError(
+                message,
+                frames_metadata=list(saved_partial_frames.values()),
+                return_code=return_code,
+                timed_out=timed_out,
+            )
+
+            retryable_interrupt = (
+                return_code in (-signal.SIGINT, 130)
+                or "received signal 2" in stderr.lower()
+            )
+            retryable_incomplete = (
+                return_code == 0
+                and expected_frame_count is not None
+                and not expected_indices_present
+            )
+            if attempt == 0 and (
+                timed_out or retryable_interrupt or retryable_incomplete
+            ):
+                time.sleep(0.25)
+                continue
+            raise last_error
+
+
+class FrameExtractionError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        frames_metadata: Optional[List[Dict[str, Any]]] = None,
+        return_code: Optional[int] = None,
+        timed_out: bool = False,
+    ):
+        super().__init__(message)
+        self.frames_metadata = frames_metadata or []
+        self.return_code = return_code
+        self.timed_out = timed_out
+
+
+def _process_group_options() -> Dict[str, Any]:
+    if platform.system() == "Windows":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _terminate_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except OSError:
+        if process.poll() is not None:
+            return
+        raise
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _run_frame_extraction(
+    command: List[str],
+    timeout_seconds: float,
+    duration: Optional[float],
+    progress_callback: Optional[Callable[[float], None]],
+):
+    stderr_tail = deque(maxlen=200)
+    callback_errors = []
+    kwargs = _process_group_options()
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE if progress_callback else subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        **kwargs,
+    )
+
+    def drain_stderr():
+        for line in process.stderr:
+            stderr_tail.append(line)
+
+    stderr_reader = threading.Thread(target=drain_stderr, daemon=True)
+    stderr_reader.start()
+
+    progress_reader = None
+    if progress_callback:
+        def drain_progress():
+            for line in process.stdout:
+                key, separator, value = line.strip().partition("=")
+                if not separator or key != "out_time_us" or not duration or duration <= 0:
+                    continue
+                try:
+                    elapsed_seconds = int(value) / 1_000_000
+                except ValueError:
+                    continue
+                try:
+                    progress_callback(max(0.0, min(1.0, elapsed_seconds / duration)))
+                except BaseException as callback_error:
+                    callback_errors.append(callback_error)
+
+        progress_reader = threading.Thread(target=drain_progress, daemon=True)
+        progress_reader.start()
+
+    timed_out = False
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _terminate_process(process)
+    except BaseException:
+        _terminate_process(process)
+        raise
+    finally:
+        if process.poll() is None:
+            _terminate_process(process)
+        if progress_reader:
+            progress_reader.join()
+        stderr_reader.join()
+        if process.stdout:
+            process.stdout.close()
+        if process.stderr:
+            process.stderr.close()
+
+    return (
+        process.returncode,
+        "".join(stderr_tail),
+        timed_out,
+        callback_errors[0] if callback_errors else None,
+    )
+
+
+def _discover_valid_frames(
+    frame_dir: Path,
+    interval_seconds: int,
+) -> List[Dict[str, Any]]:
     frames_metadata = []
-    for idx, frame_file in enumerate(extracted_files):
-        if frame_file.stat().st_size == 0:
-            raise RuntimeError(f"FFmpeg created an empty frame image: {frame_file.name}")
-        timestamp = float(idx * interval_seconds)
+    for frame_file in sorted(frame_dir.glob("frame_*.jpg")):
+        match = re.fullmatch(r"frame_(\d+)\.jpg", frame_file.name)
+        if not match or frame_file.stat().st_size == 0:
+            continue
+        try:
+            with Image.open(frame_file) as image:
+                image.verify()
+        except (OSError, UnidentifiedImageError, ValueError):
+            continue
+        frame_index = int(match.group(1))
+        timestamp = float((frame_index - 1) * interval_seconds)
         frames_metadata.append({
-            "frame_index": idx + 1,
+            "frame_index": frame_index,
             "timestamp": timestamp,
             "timestamp_formatted": format_seconds(timestamp),
             "filename": frame_file.name,
-            "file_path": str(frame_file)
+            "file_path": str(frame_file),
         })
-
     return frames_metadata
+
+
+def _publish_frames(
+    staged_frames: List[Dict[str, Any]],
+    output_dir: Path,
+) -> List[Dict[str, Any]]:
+    published = []
+    for frame in staged_frames:
+        source = Path(frame["file_path"])
+        destination = output_dir / frame["filename"]
+        os.replace(source, destination)
+        published.append({**frame, "file_path": str(destination)})
+    return published
 
 
 def split_audio_into_chunks(

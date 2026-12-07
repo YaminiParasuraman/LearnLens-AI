@@ -20,7 +20,13 @@ from app.models.models import (
     Quiz,
     ProcessingJob,
 )
-from app.utils.ffmpeg import extract_audio, extract_frames, get_video_duration, format_seconds
+from app.utils.ffmpeg import (
+    FrameExtractionError,
+    extract_audio,
+    extract_frames,
+    get_video_duration,
+    format_seconds,
+)
 from app.services.transcription_service import transcription_service
 from app.services.rag_service import rag_service
 from app.services.youtube_service import (
@@ -265,7 +271,14 @@ class VideoProcessorService:
         finally:
             db.close()
 
-    def _persist_extracted_frames(self, video_id: int, frames_meta, db) -> bool:
+    def _persist_extracted_frames(
+        self,
+        video_id: int,
+        frames_meta,
+        db,
+        replace_existing: bool = True,
+        mark_ready: bool = True,
+    ) -> bool:
         video = db.query(Video).filter(Video.id == video_id).first()
         if not video:
             return False
@@ -278,30 +291,58 @@ class VideoProcessorService:
         current_indices = set()
         for data in frames_meta:
             index = int(data["frame_index"])
+            frame_path = Path(data["file_path"])
+            if not frame_path.is_file() or frame_path.stat().st_size == 0:
+                raise RuntimeError(
+                    f"Validated frame image is missing or empty: {frame_path}"
+                )
             current_indices.add(index)
             frame = by_index.get(index)
+            is_new = frame is None
             if frame is None:
                 frame = VideoFrame(video_id=video_id, frame_index=index)
                 db.add(frame)
-            frame.timestamp = float(data["timestamp"])
+            timestamp = float(data["timestamp"])
+            content_changed = (
+                not is_new and abs(float(frame.timestamp) - timestamp) > 0.001
+            )
+            frame.timestamp = timestamp
             frame.timestamp_formatted = data["timestamp_formatted"]
             frame.filename = data["filename"]
             frame.file_path = data["file_path"]
-            frame.ocr_text = None
-            frame.visual_description = None
-            frame.embedding = None
-            frame.ocr_status = "pending"
-            frame.ocr_error = None
-            frame.description_status = "pending"
-            frame.description_error = None
-            frame.embedding_status = "pending"
-            frame.embedding_error = None
-        for frame in existing:
-            if frame.frame_index not in current_indices:
-                db.delete(frame)
+            if is_new or replace_existing or content_changed:
+                frame.ocr_text = None
+                frame.visual_description = None
+                frame.embedding = None
+                frame.ocr_status = "pending"
+                frame.ocr_error = None
+                frame.description_status = "pending"
+                frame.description_error = None
+                frame.embedding_status = "pending"
+                frame.embedding_error = None
+        if replace_existing:
+            for frame in existing:
+                if frame.frame_index not in current_indices:
+                    db.delete(frame)
         db.commit()
-        self._set_resource_status(video_id, "frames", "ready")
+        if mark_ready:
+            self._set_resource_status(video_id, "frames", "ready")
         return True
+
+    def _persist_partial_frames(self, video_id: int, frames_meta):
+        if not frames_meta:
+            return
+        db = SessionLocal()
+        try:
+            self._persist_extracted_frames(
+                video_id,
+                frames_meta,
+                db,
+                replace_existing=False,
+                mark_ready=False,
+            )
+        finally:
+            db.close()
 
     def _process_youtube_frames(
         self,
@@ -368,6 +409,34 @@ class VideoProcessorService:
                 len(frames_meta),
                 video_id,
                 frame_interval,
+            )
+        except FrameExtractionError as frame_error:
+            if db is not None:
+                db.rollback()
+            try:
+                self._persist_partial_frames(video_id, frame_error.frames_metadata)
+            except Exception as persistence_error:
+                logger.exception(
+                    "Could not persist valid partial frames for YouTube video %s",
+                    video_id,
+                )
+                frame_error = FrameExtractionError(
+                    f"{frame_error}; partial-frame persistence failed: {persistence_error}",
+                    frames_metadata=frame_error.frames_metadata,
+                    return_code=frame_error.return_code,
+                    timed_out=frame_error.timed_out,
+                )
+            self._set_resource_status(
+                video_id,
+                "frames",
+                "failed",
+                str(frame_error),
+            )
+            logger.error(
+                "Frame extraction failed for YouTube video %s: %s",
+                video_id,
+                frame_error,
+                exc_info=True,
             )
         except Exception as frame_error:
             if db is not None:
@@ -444,6 +513,34 @@ class VideoProcessorService:
                 video_id,
                 frame_interval,
             )
+        except FrameExtractionError as frame_error:
+            if db is not None:
+                db.rollback()
+            try:
+                self._persist_partial_frames(video_id, frame_error.frames_metadata)
+            except Exception as persistence_error:
+                logger.exception(
+                    "Could not persist valid partial frames for video %s",
+                    video_id,
+                )
+                frame_error = FrameExtractionError(
+                    f"{frame_error}; partial-frame persistence failed: {persistence_error}",
+                    frames_metadata=frame_error.frames_metadata,
+                    return_code=frame_error.return_code,
+                    timed_out=frame_error.timed_out,
+                )
+            self._set_resource_status(
+                video_id,
+                "frames",
+                "failed",
+                str(frame_error),
+            )
+            logger.error(
+                "Frame extraction failed for video %s: %s",
+                video_id,
+                frame_error,
+                exc_info=True,
+            )
         except Exception as frame_error:
             if db is not None:
                 db.rollback()
@@ -468,7 +565,10 @@ class VideoProcessorService:
         Queue one processing run per video and return immediately.
         """
         with self._queue_lock:
-            if video_id in self._active_videos:
+            if (
+                video_id in self._active_videos
+                or video_id in self._active_frame_videos
+            ):
                 logger.info(f"Video {video_id} is already queued or processing; skipping duplicate job.")
                 return
             self._active_videos.add(video_id)

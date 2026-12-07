@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import {
   GraduationCap,
   Upload,
@@ -27,13 +27,169 @@ function getYouTubeThumbnail(url) {
   return match ? `https://img.youtube.com/vi/${match[1]}/mqdefault.jpg` : null;
 }
 
-export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId = null, externalQuestion = null, externalSeekTimestamp = null }) {
+const RecentVideoCard = React.memo(function RecentVideoCard({ video, onOpen }) {
+  const thumb = getYouTubeThumbnail(video.source_url || video.file_path);
+  const savedSec = Number(localStorage.getItem(`learnlens_progress_${video.id}`) || 0);
+  const pct =
+    video.duration && savedSec > 0
+      ? Math.min(100, Math.round((savedSec / video.duration) * 100))
+      : null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(video.id)}
+      className="w-full flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#151e30] border border-[#E2E8F0] dark:border-slate-800/80 text-left transition cursor-pointer shadow-sm dark:shadow-none"
+    >
+      <div className="w-20 h-14 rounded-xl bg-[#F1F5F9] dark:bg-[#090d16] overflow-hidden shrink-0 flex items-center justify-center relative">
+        {thumb ? (
+          <img src={thumb} alt={video.title} className="w-full h-full object-cover" />
+        ) : (
+          <Film className="w-5 h-5 text-[#2563EB] dark:text-indigo-400/70" />
+        )}
+      </div>
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="text-xs font-semibold text-[#172033] dark:text-white truncate">{video.title}</p>
+        <div className="flex items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
+          <span
+            className={
+              video.status === 'Completed'
+                ? 'text-[#059669] dark:text-emerald-400 font-medium'
+                : video.status === 'Failed'
+                ? 'text-[#DC2626] dark:text-red-400 font-medium'
+                : 'text-[#D97706] dark:text-amber-400 font-medium'
+            }
+          >
+            {video.status}
+          </span>
+          {pct !== null && (
+            <span className="inline-flex items-center gap-1 text-[#2563EB] dark:text-indigo-400">
+              <Clock className="w-3 h-3" />
+              {pct}%
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] dark:bg-indigo-600/15 text-[#2563EB] dark:text-indigo-400 flex items-center justify-center shrink-0">
+        <Play className="w-4 h-4 fill-current ml-0.5" />
+      </div>
+    </button>
+  );
+});
+
+const RecentVideosSection = React.memo(function RecentVideosSection({
+  isActive,
+  onNavigate,
+  onOpenVideo,
+  refreshTrigger
+}) {
+  const [recentVideos, setRecentVideos] = useState([]);
+  const [loadingVideos, setLoadingVideos] = useState(true);
+
+  useEffect(() => {
+    if (!isActive) return undefined;
+    let cancelled = false;
+    const loadVideos = () => {
+      fetchVideos()
+        .then((list) => {
+          if (!cancelled) setRecentVideos(Array.isArray(list) ? list.slice(0, 4) : []);
+        })
+        .catch((error) => {
+          if (!cancelled) console.error('Failed to load dashboard videos:', error);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingVideos(false);
+        });
+    };
+    const unsubscribe = subscribeToDataChanges(
+      ['videos', 'video-status'],
+      (resource, payload) => {
+        if (resource !== 'video-status') {
+          loadVideos();
+          return;
+        }
+        if (payload?.videoId == null || !payload.status) return;
+        setRecentVideos((current) => {
+          let changed = false;
+          const next = current.map((video) => {
+            if (
+              Number(video.id) !== Number(payload.videoId) ||
+              video.status === payload.status
+            ) {
+              return video;
+            }
+            changed = true;
+            return { ...video, status: payload.status };
+          });
+          return changed ? next : current;
+        });
+      }
+    );
+    loadVideos();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isActive, refreshTrigger]);
+
+  return (
+    <section className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-bold text-[#172033] dark:text-white">Continue Learning</h2>
+        {recentVideos.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onNavigate && onNavigate('library')}
+            className="text-xs font-medium text-[#2563EB] dark:text-indigo-400 hover:text-blue-700 dark:hover:text-indigo-300 cursor-pointer"
+          >
+            View all
+          </button>
+        )}
+      </div>
+
+      {loadingVideos ? (
+        <div className="p-6 rounded-2xl bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-slate-800/80 text-center text-xs text-[#64748B] dark:text-slate-400">
+          Loading your lectures…
+        </div>
+      ) : recentVideos.length === 0 ? (
+        <div className="p-6 rounded-2xl bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-slate-800/80 text-center space-y-3">
+          <Film className="w-8 h-8 text-[#64748B] dark:text-slate-600 mx-auto" />
+          <p className="text-xs text-[#475569] dark:text-slate-400">No lectures uploaded yet.</p>
+          <button
+            type="button"
+            onClick={() => onNavigate && onNavigate('upload')}
+            className="px-4 py-2.5 rounded-xl bg-[#2563EB] dark:bg-indigo-600 hover:bg-blue-700 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer min-h-[44px]"
+          >
+            Upload a Video
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {recentVideos.map((video) => (
+            <RecentVideoCard
+              key={video.id}
+              video={video}
+              onOpen={onOpenVideo}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+});
+
+export default function Dashboard({
+  onNavigate,
+  onVideoSelect,
+  externalVideoId = null,
+  externalQuestion = null,
+  externalSeekTimestamp = null,
+  isActive = true
+}) {
   const { user } = useAuth();
   const [currentVideoTimestamp, setCurrentVideoTimestamp] = useState(null);
   const [selectedVideoId, setSelectedVideoId] = useState(externalVideoId);
   const [statsRefreshKey, setStatsRefreshKey] = useState(0);
-  const [recentVideos, setRecentVideos] = useState([]);
-  const [loadingVideos, setLoadingVideos] = useState(true);
   const [showMobilePlayer, setShowMobilePlayer] = useState(Boolean(externalVideoId));
 
   const initials = user?.full_name
@@ -44,26 +200,6 @@ export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId =
         .toUpperCase()
         .slice(0, 2)
     : 'U';
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadVideos = () => {
-      fetchVideos()
-        .then((list) => {
-          if (!cancelled) setRecentVideos(Array.isArray(list) ? list.slice(0, 4) : []);
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setLoadingVideos(false);
-        });
-    };
-    loadVideos();
-    const unsubscribe = subscribeToDataChanges('videos', loadVideos);
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [statsRefreshKey]);
 
   useEffect(() => {
     if (externalVideoId) {
@@ -120,10 +256,10 @@ export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId =
     setStatsRefreshKey((k) => k + 1);
   };
 
-  const handleOpenVideoOnMobile = (videoId) => {
+  const handleOpenVideoOnMobile = useCallback((videoId) => {
     setSelectedVideoId(videoId);
     setShowMobilePlayer(true);
-  };
+  }, []);
 
   return (
     <div className="p-3.5 sm:p-4 md:p-6 space-y-5 md:space-y-6 max-w-[1600px] mx-auto w-full">
@@ -224,91 +360,12 @@ export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId =
         </section>
 
         {/* 5. Continue Learning Section */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#172033] dark:text-white">Continue Learning</h2>
-            {recentVideos.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate && onNavigate('library')}
-                className="text-xs font-medium text-[#2563EB] dark:text-indigo-400 hover:text-blue-700 dark:hover:text-indigo-300 cursor-pointer"
-              >
-                View all
-              </button>
-            )}
-          </div>
-
-          {loadingVideos ? (
-            <div className="p-6 rounded-2xl bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-slate-800/80 text-center text-xs text-[#64748B] dark:text-slate-400">
-              Loading your lectures…
-            </div>
-          ) : recentVideos.length === 0 ? (
-            <div className="p-6 rounded-2xl bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-slate-800/80 text-center space-y-3">
-              <Film className="w-8 h-8 text-[#64748B] dark:text-slate-600 mx-auto" />
-              <p className="text-xs text-[#475569] dark:text-slate-400">No lectures uploaded yet.</p>
-              <button
-                type="button"
-                onClick={() => onNavigate && onNavigate('upload')}
-                className="px-4 py-2.5 rounded-xl bg-[#2563EB] dark:bg-indigo-600 hover:bg-blue-700 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer min-h-[44px]"
-              >
-                Upload a Video
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {recentVideos.map((video) => {
-                const thumb = getYouTubeThumbnail(video.source_url || video.file_path);
-                const savedSec = Number(localStorage.getItem(`learnlens_progress_${video.id}`) || 0);
-                const pct =
-                  video.duration && savedSec > 0
-                    ? Math.min(100, Math.round((savedSec / video.duration) * 100))
-                    : null;
-
-                return (
-                  <button
-                    key={video.id}
-                    type="button"
-                    onClick={() => handleOpenVideoOnMobile(video.id)}
-                    className="w-full flex items-center gap-3 p-3 rounded-2xl bg-white dark:bg-[#111827] hover:bg-[#F8FAFC] dark:hover:bg-[#151e30] border border-[#E2E8F0] dark:border-slate-800/80 text-left transition cursor-pointer shadow-sm dark:shadow-none"
-                  >
-                    <div className="w-20 h-14 rounded-xl bg-[#F1F5F9] dark:bg-[#090d16] overflow-hidden shrink-0 flex items-center justify-center relative">
-                      {thumb ? (
-                        <img src={thumb} alt={video.title} className="w-full h-full object-cover" />
-                      ) : (
-                        <Film className="w-5 h-5 text-[#2563EB] dark:text-indigo-400/70" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="text-xs font-semibold text-[#172033] dark:text-white truncate">{video.title}</p>
-                      <div className="flex items-center gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
-                        <span
-                          className={
-                            video.status === 'Completed'
-                              ? 'text-[#059669] dark:text-emerald-400 font-medium'
-                              : video.status === 'Failed'
-                              ? 'text-[#DC2626] dark:text-red-400 font-medium'
-                              : 'text-[#D97706] dark:text-amber-400 font-medium'
-                          }
-                        >
-                          {video.status}
-                        </span>
-                        {pct !== null && (
-                          <span className="inline-flex items-center gap-1 text-[#2563EB] dark:text-indigo-400">
-                            <Clock className="w-3 h-3" />
-                            {pct}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] dark:bg-indigo-600/15 text-[#2563EB] dark:text-indigo-400 flex items-center justify-center shrink-0">
-                      <Play className="w-4 h-4 fill-current ml-0.5" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
+        <RecentVideosSection
+          isActive={isActive}
+          onNavigate={onNavigate}
+          onOpenVideo={handleOpenVideoOnMobile}
+          refreshTrigger={statsRefreshKey}
+        />
 
         {/* 6. Additional Quick Access */}
         <section className="space-y-2.5">
@@ -345,6 +402,7 @@ export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId =
         {showMobilePlayer && (
           <section className="pt-2">
             <VideoSection
+              isActive={isActive}
               onSeekTimestamp={handleSeek}
               seekTimestamp={currentVideoTimestamp}
               onVideoSelect={handleVideoSelect}
@@ -365,6 +423,7 @@ export default function Dashboard({ onNavigate, onVideoSelect, externalVideoId =
         <section id="video-section" className="grid grid-cols-12 gap-6 items-stretch">
           <div className="col-span-7 flex flex-col min-w-0">
             <VideoSection
+              isActive={isActive}
               onSeekTimestamp={handleSeek}
               seekTimestamp={currentVideoTimestamp}
               onVideoSelect={handleVideoSelect}

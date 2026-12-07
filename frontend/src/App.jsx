@@ -82,17 +82,18 @@ export default function App() {
   useEffect(() => {
     if (!user?.id) return undefined;
 
+    let lastRefreshAt = 0;
     const refreshVisibleData = () => {
-      if (document.visibilityState === 'visible') {
-        notifyDataChanged('*');
-      }
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 1000) return;
+      lastRefreshAt = now;
+      notifyDataChanged('*');
     };
-    const intervalId = window.setInterval(refreshVisibleData, 30000);
     window.addEventListener('focus', refreshVisibleData);
     document.addEventListener('visibilitychange', refreshVisibleData);
 
     return () => {
-      window.clearInterval(intervalId);
       window.removeEventListener('focus', refreshVisibleData);
       document.removeEventListener('visibilitychange', refreshVisibleData);
     };
@@ -182,7 +183,8 @@ export default function App() {
         <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-20 lg:pb-0">
           <div className={activeTab === 'dashboard' ? 'block transition-opacity duration-150' : 'hidden'}>
             <Dashboard
-              key={`${user?.id}-${refreshKey}`}
+              key={user?.id}
+              isActive={activeTab === 'dashboard'}
               onNavigate={handleSelectTab}
               onVideoSelect={setNavSelectedVideoId}
               externalVideoId={navSelectedVideoId}

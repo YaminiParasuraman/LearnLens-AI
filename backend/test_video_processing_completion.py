@@ -1,4 +1,5 @@
 import unittest
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -7,7 +8,6 @@ from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import settings
 from app.db.base import Base
 from app.models.models import (
     ProcessingJob,
@@ -249,6 +249,137 @@ class VideoProcessingCompletionTests(unittest.TestCase):
             .one()
         )
         self.assertEqual(job.status, "completed")
+
+    def test_youtube_processing_persists_transcript_and_valid_frames(self):
+        source_path = Path(self.temp_dir.name) / "youtube-source.mp4"
+        result = subprocess.run(
+            [
+                get_ffmpeg_binary(),
+                "-y",
+                "-f", "lavfi",
+                "-i", "color=c=green:s=320x240:r=1:d=10",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p",
+                str(source_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            result.stderr.decode("utf-8", errors="replace")[-1000:],
+        )
+        video = self._create_video(
+            title="YouTube test lecture",
+            filename="youtube_test",
+            file_path="https://youtu.be/abcdefghijk",
+            file_size=0,
+            mime_type="video/youtube",
+            source_url="https://youtu.be/abcdefghijk",
+            duration=10,
+            status="Uploaded",
+            transcript_status="pending",
+            frames_status="pending",
+            embedding_status="pending",
+        )
+
+        def fake_index_transcripts(video_id, db):
+            chunk = TranscriptChunk(
+                video_id=video_id,
+                chunk_index=0,
+                start_time=0,
+                end_time=10,
+                timestamp_formatted="00:00 – 00:10",
+                text="A YouTube transcript chunk.",
+                embedding=serialize_embedding(
+                    [1.0] + [0.0] * (EMBEDDING_DIMENSION - 1),
+                    "A YouTube transcript chunk.",
+                ),
+                embedding_status="ready",
+            )
+            db.add(chunk)
+            db.query(Video).filter(Video.id == video_id).update(
+                {"embedding_status": "ready"}
+            )
+            db.commit()
+            return [chunk]
+
+        class ImmediateFuture:
+            def __init__(self, value):
+                self.value = value
+
+            def result(self):
+                return self.value
+
+        def run_resource_task(function, *args, **kwargs):
+            return ImmediateFuture(function(*args, **kwargs))
+
+        def fake_download(url, output_template):
+            self.assertEqual(url, "https://youtu.be/abcdefghijk")
+            downloaded_path = Path(output_template.replace("%(ext)s", "mp4"))
+            shutil.copyfile(source_path, downloaded_path)
+            return True
+
+        with (
+            patch("app.services.video_processor.SessionLocal", self.SessionLocal),
+            patch("app.services.video_processor.settings.FRAMES_DIR", str(Path(self.temp_dir.name) / "frames")),
+            patch(
+                "app.services.video_processor.fetch_youtube_metadata",
+                return_value={"title": "YouTube test lecture", "duration": 10},
+            ),
+            patch(
+                "app.services.video_processor.fetch_youtube_captions",
+                return_value=[
+                    {
+                        "segment_id": "#100",
+                        "start_time": 0,
+                        "end_time": 10,
+                        "text": "A YouTube transcript segment.",
+                        "source_type": "youtube_captions",
+                    }
+                ],
+            ),
+            patch(
+                "app.services.video_processor.download_youtube_video",
+                side_effect=fake_download,
+            ),
+            patch(
+                "app.services.video_processor.rag_service.index_video_transcripts",
+                side_effect=fake_index_transcripts,
+            ),
+            patch("app.services.video_processor.rag_service.index_video_frames"),
+            patch.object(
+                self.processor,
+                "_submit_resource_task",
+                side_effect=run_resource_task,
+            ),
+        ):
+            self.processor._process_video(video.id, frame_interval=5)
+
+        self.session.expire_all()
+        saved_frames = (
+            self.session.query(VideoFrame)
+            .filter(VideoFrame.video_id == video.id)
+            .order_by(VideoFrame.frame_index)
+            .all()
+        )
+        self.assertEqual(
+            self.session.query(Transcript)
+            .filter(Transcript.video_id == video.id)
+            .count(),
+            1,
+        )
+        self.assertEqual(
+            self.session.query(TranscriptChunk)
+            .filter(TranscriptChunk.video_id == video.id)
+            .count(),
+            1,
+        )
+        self.assertEqual([frame.timestamp for frame in saved_frames], [0, 5])
+        self.assertTrue(all(Path(frame.file_path).is_file() for frame in saved_frames))
+        self.assertEqual(video.status, "Completed")
 
 
 if __name__ == "__main__":

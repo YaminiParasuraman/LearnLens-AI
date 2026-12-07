@@ -1,12 +1,16 @@
 // API service for communicating with the FastAPI backend
 const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const API_BASE = rawApiUrl ? `${rawApiUrl}/api` : '/api';
+let videosRequestInFlight = null;
+let videosRequestToken = null;
 
 export const DATA_CHANGED_EVENT = 'learnlens:data-changed';
 
-export function notifyDataChanged(resource) {
+export function notifyDataChanged(resource, payload = null) {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT, { detail: { resource } }));
+    window.dispatchEvent(
+      new CustomEvent(DATA_CHANGED_EVENT, { detail: { resource, payload } })
+    );
   }
 }
 
@@ -16,7 +20,7 @@ export function subscribeToDataChanges(resources, callback) {
   const handleDataChanged = (event) => {
     const resource = event.detail?.resource;
     if (resource === '*' || subscribedResources.has(resource)) {
-      callback(resource);
+      callback(resource, event.detail?.payload);
     }
   };
   window.addEventListener(DATA_CHANGED_EVENT, handleDataChanged);
@@ -209,26 +213,45 @@ export async function deleteUserAccount({ password, confirmation = 'DELETE' }) {
 export async function fetchVideos() {
   const headers = getAuthHeader();
   if (!headers.Authorization) return [];
+  if (
+    videosRequestInFlight &&
+    videosRequestToken === headers.Authorization
+  ) {
+    return videosRequestInFlight;
+  }
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const request = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/videos`, {
+        headers,
+        signal: controller.signal
+      });
+      if (res.status === 401) {
+        localStorage.removeItem('learnlens_token');
+        return [];
+      }
+      if (!res.ok) throw new Error('Failed to fetch videos');
+      return res.json();
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error('Loading videos timed out. Please try again.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  })();
+  videosRequestInFlight = request;
+  videosRequestToken = headers.Authorization;
   try {
-    const res = await fetch(`${API_BASE}/videos`, {
-      headers,
-      signal: controller.signal
-    });
-    if (res.status === 401) {
-      localStorage.removeItem('learnlens_token');
-      return [];
-    }
-    if (!res.ok) throw new Error('Failed to fetch videos');
-    return res.json();
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Loading videos timed out. Please try again.');
-    }
-    throw err;
+    return await request;
   } finally {
-    clearTimeout(timeoutId);
+    if (videosRequestInFlight === request) {
+      videosRequestInFlight = null;
+      videosRequestToken = null;
+    }
   }
 }
 
