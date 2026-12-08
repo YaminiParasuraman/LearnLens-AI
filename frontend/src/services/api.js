@@ -519,9 +519,7 @@ export async function submitQuizAnswers(videoId, answers) {
     const err = await res.json().catch(() => ({ detail: 'Failed to submit quiz answers' }));
     throw new Error(err.detail || 'Failed to submit quiz answers');
   }
-  const data = await res.json();
-  notifyDataChanged('quizzes');
-  return data;
+  return res.json();
 }
 
 // ─── RAG Chat ────────────────────────────────────────────

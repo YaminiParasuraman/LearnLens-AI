@@ -6,6 +6,8 @@ Users can upload lecture videos or import YouTube educational videos, extract tr
 
 The application is designed for high performance and low local resource consumption, making it suitable for laptops with **8 GB RAM**.
 
+For architecture, processing flow, data model, API, configuration, and deployment notes, see the [Technical Documentation](./TECHNICAL_DOCUMENTATION.md).
+
 ---
 
 ## ✨ Key Features

@@ -122,6 +122,19 @@ export default function QuizCard({ videoId, onViewAll }) {
     }
   }
 
+  const selectedAnswerId = String(
+    evalForCurrent?.selected_option ?? selectedAnswers[currentQ?.id] ?? ''
+  ).trim().toUpperCase();
+  const correctAnswerId = String(
+    evalForCurrent?.correct_answer ?? currentQ?.correct_answer ?? ''
+  ).trim().toUpperCase();
+  const selectedOption = currentOptions.find(
+    (option) => String(option.id).trim().toUpperCase() === selectedAnswerId
+  );
+  const correctOption = currentOptions.find(
+    (option) => String(option.id).trim().toUpperCase() === correctAnswerId
+  );
+
   const answeredCount = Object.keys(selectedAnswers).filter((k) => selectedAnswers[k]).length;
 
   return (
@@ -329,8 +342,8 @@ export default function QuizCard({ videoId, onViewAll }) {
             <div className="space-y-1.5">
               {currentOptions.map((opt) => {
                 const optId = opt.id;
-                const isSelected = selectedAnswers[currentQ.id] === optId;
-                const correctAnswerId = String(currentQ.correct_answer || '').trim().toUpperCase();
+                const isSelected =
+                  String(optId).trim().toUpperCase() === selectedAnswerId;
                 const isCorrectAnswer = String(optId).trim().toUpperCase() === correctAnswerId;
                 let optionState = 'default';
                 let badgeStyle = 'quiz-option-badge';
@@ -376,6 +389,23 @@ export default function QuizCard({ videoId, onViewAll }) {
                 );
               })}
             </div>
+
+            {evalForCurrent && (
+              <div className="mt-2.5 space-y-1.5 text-[11px]">
+                <p className="text-slate-700 dark:text-slate-300">
+                  <span className="font-semibold">Your answer: </span>
+                  {selectedAnswerId
+                    ? `${selectedAnswerId}${selectedOption?.text ? `. ${selectedOption.text}` : ''}`
+                    : 'Not answered'}
+                </p>
+                <p className="text-emerald-700 dark:text-emerald-300">
+                  <span className="font-semibold">Correct answer: </span>
+                  {correctAnswerId
+                    ? `${correctAnswerId}${correctOption?.text ? `. ${correctOption.text}` : ''}`
+                    : 'Unavailable'}
+                </p>
+              </div>
+            )}
 
             {/* Explanation box after submission */}
             {submissionResult && currentQ.explanation && (

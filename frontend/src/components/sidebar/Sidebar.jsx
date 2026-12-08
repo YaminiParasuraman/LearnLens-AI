@@ -47,8 +47,8 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
       } bg-white dark:bg-[#0d121f] border-r border-[#E2E8F0] dark:border-slate-800/80 flex flex-col justify-between h-full overflow-y-auto p-3.5 text-[#475569] dark:text-slate-300 select-none transition-all duration-200`}
     >
       <div>
-        {/* Brand / Logo + Collapse Toggle */}
-        <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} px-1.5 py-2.5 mb-5`}>
+        {/* Brand / Logo */}
+        <div className={`flex items-center ${collapsed ? 'justify-center' : ''} px-1.5 py-2.5 mb-2`}>
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl accent-gradient flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0">
               <GraduationCap className="w-6 h-6" />
@@ -60,12 +60,16 @@ export default function Sidebar({ activeTab = 'dashboard', onSelectTab, onClose 
               </div>
             )}
           </div>
+        </div>
+
+        {/* Keep the sidebar toggle on its own row, separate from navigation icons. */}
+        <div className={`flex ${collapsed ? 'justify-center' : 'justify-end'} px-1.5 mb-4`}>
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="hidden lg:flex p-1.5 rounded-lg text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-slate-800/60 transition cursor-pointer shrink-0"
+            className="hidden lg:flex items-center justify-center w-8 h-8 rounded-lg border border-[#E2E8F0] dark:border-slate-700 text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-slate-800/60 transition cursor-pointer shrink-0"
           >
             {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
