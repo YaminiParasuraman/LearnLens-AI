@@ -26,11 +26,11 @@ import {
   fetchVideoDetail,
   fetchVideoStatus,
   retryVideoProcessing,
-  getVideoStreamUrl,
   deleteVideo,
   subscribeToDataChanges,
   notifyDataChanged
 } from '../../services/api';
+import { useAuthenticatedMediaUrl } from '../../hooks/useAuthenticatedMediaUrl';
 
 function getYouTubeEmbedUrl(url, seekSeconds = null) {
   if (!url) return null;
@@ -101,6 +101,10 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
   const [processingDuration, setProcessingDuration] = useState(null);
   const [retrying, setRetrying] = useState(false);
   const { preferences: visibility, updatePreferences } = usePreferences();
+  const {
+    url: videoStreamUrl,
+    error: videoStreamError,
+  } = useAuthenticatedMediaUrl(selectedVideo?.id, null, videoRetryKey);
 
   const toggleVisibility = async (key) => {
     try {
@@ -645,27 +649,6 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
           <span>{deleteError}</span>
         </div>
       )}
-      {isFailed && (
-        <div
-          role="alert"
-          className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 break-words">
-              Processing failed{selectedVideo?.error_message ? `: ${selectedVideo.error_message}` : '.'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleRetryProcessing}
-            disabled={retrying}
-            className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white transition hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {retrying ? 'Retrying…' : 'Retry processing'}
-          </button>
-        </div>
-      )}
 
       {/* Video Player / Placeholder */}
       <div
@@ -690,7 +673,7 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowFullScreen
           />
-        ) : selectedVideo && !videoError ? (
+        ) : selectedVideo && !videoError && !videoStreamError && videoStreamUrl ? (
           <video
             ref={videoPlayerRef}
             key={`${selectedVideo.id}-${videoRetryKey}`}
@@ -699,15 +682,20 @@ export default function VideoSection({ onSeekTimestamp, seekTimestamp, onVideoSe
             onLoadedMetadata={handleVideoLoadedMetadata}
             onCanPlay={() => setVideoError(false)}
             onTimeUpdate={handleTimeUpdate}
-            src={getVideoStreamUrl(selectedVideo.id)}
+            src={videoStreamUrl || undefined}
             onError={() => setVideoError(true)}
           />
+        ) : selectedVideo && !videoError && !videoStreamError ? (
+          <div role="status" aria-live="polite" className="flex h-full flex-col items-center justify-center gap-3 bg-[#0a0e18] p-4 text-center">
+            <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
+            <p className="text-xs text-slate-400">Preparing secure video playback…</p>
+          </div>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#0a0e18] p-6 text-center">
             <AlertCircle className="h-8 w-8 text-slate-500" />
             <p className="text-sm font-semibold text-slate-200">Video unavailable</p>
             <p className="max-w-md text-xs text-slate-400">
-              The transcript and extracted frames are still available below.
+              {videoStreamError?.message || 'The transcript and extracted frames are still available below.'}
             </p>
             <button
               type="button"

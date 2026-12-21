@@ -135,6 +135,51 @@ class VideoProcessorService:
             executor = self._task_executor
         return executor.submit(function, *args, **kwargs)
 
+    def recover_interrupted_jobs(self) -> int:
+        """Recover videos/jobs left in Uploaded/Processing/queued state after an unexpected restart."""
+        db = SessionLocal()
+        recovered_video_ids = []
+        try:
+            interrupted_jobs = (
+                db.query(ProcessingJob)
+                .filter(ProcessingJob.status.in_(["queued", "processing", "retry_scheduled"]))
+                .all()
+            )
+            for job in interrupted_jobs:
+                job.status = "retry_scheduled"
+                job.current_stage = "Recovering interrupted job after restart"
+                if job.video_id not in recovered_video_ids:
+                    recovered_video_ids.append(job.video_id)
+
+            interrupted_videos = (
+                db.query(Video)
+                .filter(Video.status.in_(["Uploaded", "Processing"]))
+                .all()
+            )
+            for video in interrupted_videos:
+                video.status = "Uploaded"
+                if video.id not in recovered_video_ids:
+                    recovered_video_ids.append(video.id)
+
+            if interrupted_jobs or interrupted_videos:
+                db.commit()
+        except Exception as exc:
+            logger.warning("Job recovery scan failed: %s", exc)
+            db.rollback()
+            return 0
+        finally:
+            db.close()
+
+        for vid in recovered_video_ids:
+            try:
+                self.process_video_task(vid)
+            except Exception as exc:
+                logger.warning("Failed to re-queue interrupted video %s: %s", vid, exc)
+        if recovered_video_ids:
+            logger.info("Recovered %d interrupted video job(s) on startup.", len(recovered_video_ids))
+        return len(recovered_video_ids)
+        return executor.submit(function, *args, **kwargs)
+
     def _run_with_lock(
         self,
         video_id: int,

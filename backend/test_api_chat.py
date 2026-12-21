@@ -48,6 +48,28 @@ def _stored_embedding(vector, text):
     return serialize_embedding(_vector(vector), text)
 
 
+def _quiz_response(items):
+    return json.dumps({
+        "questions": [
+            {
+                "question": f"What does source excerpt {index} state?",
+                "options": [
+                    {"id": "A", "text": "The answer from the source"},
+                    {"id": "B", "text": "A different source statement"},
+                    {"id": "C", "text": "Another distinct statement"},
+                    {"id": "D", "text": "A final distinct statement"},
+                ],
+                "correct_answer": "A",
+                "explanation": "The quoted lecture evidence supports this answer.",
+                "timestamp": item["timestamp"],
+                "source_transcript": item["text"],
+                "question_type": "conceptual",
+            }
+            for index, item in enumerate(items)
+        ]
+    })
+
+
 class RAGGenerationContractTests(unittest.TestCase):
     def test_empty_rag_diagnostics_keep_the_selected_video_id(self):
         service = CloudAIService()
@@ -190,13 +212,13 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                         "section_key": "concepts",
                         "description": "The lecture explains its main ideas.",
                     }]),
-                    json.dumps([{}] * 3),
+                    _quiz_response([
+                        {"timestamp": "00:00", "text": "Lecture content"},
+                        {"timestamp": "00:00", "text": "Lecture content"},
+                        {"timestamp": "00:00", "text": "Lecture content"},
+                    ]),
                 ],
             ) as generate,
-            patch(
-                "app.services.quiz_generator.validate_quiz_question",
-                return_value=True,
-            ),
         ):
             notes = service.generate_study_notes(transcripts, "Lecture", frames)
             quizzes = service.generate_quiz(
@@ -215,7 +237,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         ]
         quiz_frame_lines = [
             line for line in quiz_prompt.split("LECTURE SLIDES / FRAMES:\n", 1)[1].splitlines()
-            if "Slide description:" in line
+            if "Slide evidence:" in line
         ]
         self.assertEqual(len(note_frame_lines), 10)
         self.assertEqual(len(quiz_frame_lines), 10)
@@ -227,8 +249,8 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         self.assertIn("Ignore decorative images", notes_prompt)
         self.assertIn("Preserve exact syntax, indentation, and line order", notes_prompt)
         self.assertIn("Return only the sections that contain useful content", notes_prompt)
-        self.assertIn("Slide description: Educational formula slide 0", quiz_frame_lines[0])
-        self.assertIn("Slide description: Educational formula slide 99", quiz_frame_lines[-1])
+        self.assertIn("Slide evidence: Educational formula slide 0", quiz_frame_lines[0])
+        self.assertIn("Slide evidence: Educational formula slide 99", quiz_frame_lines[-1])
 
     def test_study_notes_omit_empty_optional_sections_and_strip_timestamps(self):
         service = CloudAIService()
@@ -311,12 +333,21 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
             patch.object(
                 service,
                 "_generate_json_response",
-                return_value=json.dumps([{}] * 3),
+                return_value=_quiz_response([
+                    {
+                        "timestamp": "00:00",
+                        "text": "transcript_segment_0000 " + ("lecture fact " * 45),
+                    },
+                    {
+                        "timestamp": "01:40",
+                        "text": "transcript_segment_0100 " + ("lecture fact " * 45),
+                    },
+                    {
+                        "timestamp": "08:19",
+                        "text": "transcript_segment_0499 " + ("lecture fact " * 45),
+                    },
+                ]),
             ) as generate,
-            patch(
-                "app.services.quiz_generator.validate_quiz_question",
-                return_value=True,
-            ),
         ):
             quizzes = service.generate_quiz(
                 transcripts,
@@ -835,7 +866,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         )
 
         with patch(
-            "app.api.endpoints.get_user_video_or_404",
+            "app.api.routers.chat.get_user_video_or_404",
             return_value=video,
         ):
             with self.assertRaises(HTTPException) as error:
@@ -874,21 +905,21 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         request = ChatRequest(video_id=8, question=question)
 
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.chat.get_user_video_or_404", return_value=video),
             patch(
-                "app.api.endpoints.generate_video_quizzes",
+                "app.api.routers.chat.generate_video_quizzes",
                 new_callable=AsyncMock,
                 return_value=quiz_items,
             ) as generate_quizzes,
             patch(
-                "app.api.endpoints._persist_chat_exchange",
+                "app.api.routers.chat._persist_chat_exchange",
                 return_value=(
                     SimpleNamespace(id=12),
                     SimpleNamespace(id=34),
                 ),
             ) as persist_exchange,
-            patch("app.api.endpoints.cloud_ai_service.interpret_question") as interpret,
-            patch("app.api.endpoints.rag_service.retrieve_question_chunks") as retrieve,
+            patch("app.api.routers.chat.cloud_ai_service.interpret_question") as interpret,
+            patch("app.api.routers.chat.rag_service.retrieve_question_chunks") as retrieve,
         ):
             response = asyncio.run(chat(request=request, db=db, current_user=user))
 
@@ -935,9 +966,9 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         request = ChatRequest(video_id=8, question="How does an unrelated device work?")
 
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.chat.get_user_video_or_404", return_value=video),
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 return_value=QuestionInterpretation(
                     standalone_question=request.question,
                     search_queries=[request.question],
@@ -946,11 +977,11 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "app.api.endpoints.rag_service.retrieve_question_chunks",
+                "app.api.routers.chat.rag_service.retrieve_question_chunks",
                 return_value=chunks,
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.generate_rag_answer",
+                "app.api.routers.chat.cloud_ai_service.generate_rag_answer",
                 return_value={
                     "found_in_lecture": False,
                     "answer": "I couldn't find enough information about that in the video.",
@@ -958,7 +989,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 },
             ),
             patch(
-                "app.api.endpoints._persist_chat_exchange",
+                "app.api.routers.chat._persist_chat_exchange",
                 return_value=(
                     SimpleNamespace(id=12),
                     SimpleNamespace(id=34),
@@ -988,7 +1019,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         request = ChatRequest(video_id=8, question="What is RAG?")
         with (
             patch(
-                "app.api.endpoints.get_user_video_or_404",
+                "app.api.routers.chat.get_user_video_or_404",
                 return_value=SimpleNamespace(
                     id=8,
                     title="Machine Learning",
@@ -996,7 +1027,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 side_effect=GroqAPIError(
                     429,
                     "Question interpretation",
@@ -1020,7 +1051,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         request = ChatRequest(video_id=8, question="How does RAG work?")
         with (
             patch(
-                "app.api.endpoints.get_user_video_or_404",
+                "app.api.routers.chat.get_user_video_or_404",
                 return_value=SimpleNamespace(
                     id=8,
                     title="Machine Learning",
@@ -1028,7 +1059,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 side_effect=GroqAPIError(
                     404,
                     "Question interpretation",
@@ -1064,7 +1095,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         request = ChatRequest(video_id=8, question=private_question)
         with (
             patch(
-                "app.api.endpoints.get_user_video_or_404",
+                "app.api.routers.chat.get_user_video_or_404",
                 return_value=SimpleNamespace(
                     id=8,
                     title="Machine Learning",
@@ -1072,7 +1103,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 side_effect=RuntimeError(private_question),
             ),
         ):
@@ -2103,14 +2134,14 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         }
 
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
-            patch("app.api.endpoints.rag_service.retrieve_question_chunks", return_value=chunks) as retrieve,
+            patch("app.api.routers.chat.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.chat.rag_service.retrieve_question_chunks", return_value=chunks) as retrieve,
             patch(
-                "app.api.endpoints.rag_service.retrieve_relevant_frames",
+                "app.api.routers.chat.rag_service.retrieve_relevant_frames",
                 return_value=[visual_evidence],
             ) as retrieve_frames,
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 return_value=QuestionInterpretation(
                     standalone_question="How did the lecture address the overfitting problem?",
                     search_queries=[
@@ -2122,7 +2153,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.generate_rag_answer",
+                "app.api.routers.chat.cloud_ai_service.generate_rag_answer",
                 return_value={
                     "found_in_lecture": True,
                     "answer": "It used regularization.",
@@ -2235,9 +2266,9 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
         )
 
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.chat.get_user_video_or_404", return_value=video),
             patch(
-                "app.api.endpoints.cloud_ai_service.interpret_question",
+                "app.api.routers.chat.cloud_ai_service.interpret_question",
                 return_value=QuestionInterpretation(
                     standalone_question=request.question,
                     search_queries=[request.question],
@@ -2246,11 +2277,11 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 ),
             ) as interpret,
             patch(
-                "app.api.endpoints.rag_service.retrieve_question_chunks",
+                "app.api.routers.chat.rag_service.retrieve_question_chunks",
                 return_value=[],
             ),
             patch(
-                "app.api.endpoints.cloud_ai_service.generate_rag_answer",
+                "app.api.routers.chat.cloud_ai_service.generate_rag_answer",
                 return_value={
                     "found_in_lecture": False,
                     "answer": "No supporting evidence was found.",
@@ -2258,7 +2289,7 @@ class ContextualQuestionUnderstandingTests(unittest.TestCase):
                 },
             ) as generate_answer,
             patch(
-                "app.api.endpoints._persist_chat_exchange",
+                "app.api.routers.chat._persist_chat_exchange",
                 return_value=(
                     SimpleNamespace(id=34),
                     SimpleNamespace(id=35),

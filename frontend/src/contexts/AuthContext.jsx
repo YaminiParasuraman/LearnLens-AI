@@ -1,5 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { loginUser, registerUser, fetchCurrentUser } from '../services/api';
+import {
+  AUTH_EXPIRED_EVENT,
+  loginUser,
+  registerUser,
+  fetchCurrentUser,
+} from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -75,6 +80,23 @@ export function AuthProvider({ children }) {
     } catch {}
     setUser(null);
   }, []);
+
+  useEffect(() => {
+    const handleAuthExpired = (event) => {
+      const currentToken = localStorage.getItem(TOKEN_KEY);
+      if (currentToken && currentToken !== event.detail?.token) return;
+      logout();
+    };
+    const handleStorageChange = (event) => {
+      if (event.key === TOKEN_KEY && !event.newValue) logout();
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [logout]);
 
   const updateUser = useCallback((updatedUserData) => {
     setUser(updatedUserData);

@@ -23,7 +23,7 @@ class FrameImagePathTests(unittest.TestCase):
             )
             video = SimpleNamespace(id=77, owner_user_id=1)
 
-            with patch("app.api.endpoints.settings.FRAMES_DIR", str(frames_root)):
+            with patch("app.api.routers.videos.settings.FRAMES_DIR", str(frames_root)):
                 resolved = _resolve_frame_image_path(frame, video)
 
             self.assertEqual(resolved, image_path.resolve())
@@ -40,7 +40,7 @@ class FrameImagePathTests(unittest.TestCase):
             )
             video = SimpleNamespace(id=77, owner_user_id=1)
 
-            with patch("app.api.endpoints.settings.FRAMES_DIR", str(frames_root)):
+            with patch("app.api.routers.videos.settings.FRAMES_DIR", str(frames_root)):
                 resolved = _resolve_frame_image_path(frame, video)
 
             self.assertIsNone(resolved)
@@ -54,7 +54,7 @@ class FrameImagePathTests(unittest.TestCase):
 
         with (
             patch(
-                "app.api.endpoints.get_user_video_or_404",
+                "app.api.routers.videos.get_user_video_or_404",
                 return_value=requested_video,
             ),
             self.assertLogs("app.api.endpoints", level="WARNING") as logs,

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { FileText, ArrowRight, Sparkles, Loader2, Code2, Image as ImageIcon } from 'lucide-react';
-import { fetchVideoNotes, generateNotes, getFrameImageUrl, subscribeToDataChanges } from '../../services/api';
+import { fetchVideoNotes, generateNotes, subscribeToDataChanges } from '../../services/api';
 import { stripNoteTimestampReferences } from '../../utils/studyNotes';
+import AuthenticatedFrameImage from '../video/AuthenticatedFrameImage';
 
 const SECTION_BADGES = {
   introduction: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
@@ -215,13 +216,12 @@ export default function StudyNotesCard({ videoId, onViewAll }) {
                     {stripNoteTimestampReferences(note.description).replace(/###/g, '').replace(/•/g, '• ')}
                   </p>
                   {note.frame_id && (
-                    <img
-                      src={getFrameImageUrl(note.video_id ?? videoId, note.frame_id)}
+                    <AuthenticatedFrameImage
+                      videoId={note.video_id ?? videoId}
+                      frameId={note.frame_id}
                       alt={`Diagram for ${stripNoteTimestampReferences(note.title)}`}
-                      className="mt-2 max-h-28 w-full rounded-lg border border-slate-700 object-contain"
-                      onError={(event) => {
-                        event.currentTarget.style.display = 'none';
-                      }}
+                      containerClassName="relative mt-2 h-28 w-full overflow-hidden rounded-lg border border-slate-700"
+                      imageClassName="h-full w-full object-contain"
                     />
                   )}
                 </div>

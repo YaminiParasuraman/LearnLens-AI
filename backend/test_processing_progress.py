@@ -42,7 +42,7 @@ class VideoStatusProgressTests(unittest.TestCase):
         db = Mock()
         db.query.return_value = query
 
-        with patch("app.api.endpoints.get_user_video_or_404", return_value=video):
+        with patch("app.api.routers.videos.get_user_video_or_404", return_value=video):
             return asyncio.run(
                 get_video_status(
                     video_id=7,
@@ -122,8 +122,8 @@ class VideoStatusProgressTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as upload_dir:
             with (
-                patch("app.api.endpoints.settings.UPLOAD_DIR", upload_dir),
-                patch("app.api.endpoints.video_processor.process_video_task") as start_task,
+                patch("app.api.routers.videos.settings.UPLOAD_DIR", upload_dir),
+                patch("app.api.routers.videos.video_processor.process_video_task") as start_task,
             ):
                 video = asyncio.run(
                     upload_video(
@@ -154,12 +154,12 @@ class VideoStatusProgressTests(unittest.TestCase):
         db.query.return_value.filter.return_value.count.side_effect = [1, 1]
         db.query.return_value.filter.return_value.first.return_value = None
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.videos.get_user_video_or_404", return_value=video),
             patch(
-                "app.api.endpoints.video_processor.reextract_video_frames",
+                "app.api.routers.videos.video_processor.reextract_video_frames",
                 return_value=True,
             ) as reextract,
-            patch("app.api.endpoints.video_processor.process_video_task") as start_pipeline,
+            patch("app.api.routers.videos.video_processor.process_video_task") as start_pipeline,
         ):
             result = asyncio.run(
                 retry_video_processing(
@@ -190,12 +190,12 @@ class VideoStatusProgressTests(unittest.TestCase):
         db = Mock()
         db.query.return_value.filter.return_value.count.side_effect = [1, 1]
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.videos.get_user_video_or_404", return_value=video),
             patch(
-                "app.api.endpoints.video_processor.reextract_video_frames",
+                "app.api.routers.videos.video_processor.reextract_video_frames",
                 return_value=False,
             ) as reextract,
-            patch("app.api.endpoints.video_processor.process_video_task") as start_pipeline,
+            patch("app.api.routers.videos.video_processor.process_video_task") as start_pipeline,
         ):
             result = asyncio.run(
                 retry_video_processing(
@@ -230,9 +230,9 @@ class VideoStatusProgressTests(unittest.TestCase):
         db = Mock()
         db.query.return_value.filter.return_value.count.side_effect = [0, 3]
         with (
-            patch("app.api.endpoints.get_user_video_or_404", return_value=video),
-            patch("app.api.endpoints.video_processor.process_video_task") as start_pipeline,
-            patch("app.api.endpoints.video_processor.reextract_video_frames") as reextract,
+            patch("app.api.routers.videos.get_user_video_or_404", return_value=video),
+            patch("app.api.routers.videos.video_processor.process_video_task") as start_pipeline,
+            patch("app.api.routers.videos.video_processor.reextract_video_frames") as reextract,
         ):
             db.query.return_value.filter.return_value.first.return_value = None
             result = asyncio.run(

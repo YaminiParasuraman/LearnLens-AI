@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getFrameImageUrl } from '../../services/api';
+import AuthenticatedFrameImage from './AuthenticatedFrameImage';
 import {
   Film,
   Play,
@@ -32,7 +32,6 @@ export default function VisualFramesGallery({
   const [sortAsc, setSortAsc] = useState(true);
   const [expandedOcr, setExpandedOcr] = useState({});
   const [selectedFrameModal, setSelectedFrameModal] = useState(null);
-  const [loadedImages, setLoadedImages] = useState({});
   const [visibleFrameCount, setVisibleFrameCount] = useState(PAGE_SIZE);
 
   useEffect(() => {
@@ -51,10 +50,6 @@ export default function VisualFramesGallery({
   const toggleOcrExpand = (e, frameId) => {
     e.stopPropagation();
     setExpandedOcr((prev) => ({ ...prev, [frameId]: !prev[frameId] }));
-  };
-
-  const handleImageLoaded = (frameId) => {
-    setLoadedImages((prev) => ({ ...prev, [frameId]: true }));
   };
 
   const normalizedStatus = String(status || '').toLowerCase();
@@ -210,7 +205,6 @@ export default function VisualFramesGallery({
               currentPlaybackTime >= frame.timestamp &&
               currentPlaybackTime < frame.timestamp + 15;
             const hasOcr = Boolean(frame.ocr_text && frame.ocr_text.trim());
-            const imgUrl = getFrameImageUrl(frame.video_id, frame.id);
 
             return (
               <div
@@ -225,25 +219,12 @@ export default function VisualFramesGallery({
               >
                 {/* Thumbnail Container */}
                 <div className="relative aspect-video w-full bg-slate-950 overflow-hidden">
-                  {/* Skeleton placeholder while loading image */}
-                  {!loadedImages[frame.id] && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-900/80 animate-pulse">
-                      <Film className="w-5 h-5 text-slate-700" />
-                    </div>
-                  )}
-
-                  <img
-                    src={imgUrl}
+                  <AuthenticatedFrameImage
+                    videoId={frame.video_id}
+                    frameId={frame.id}
                     alt={`Frame at ${frame.timestamp_formatted}`}
-                    loading="lazy"
-                    onLoad={() => handleImageLoaded(frame.id)}
-                    className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${
-                      loadedImages[frame.id] ? 'opacity-100' : 'opacity-0'
-                    }`}
-                    onError={(e) => {
-                      e.target.onerror = null;
-                      e.target.style.display = 'none';
-                    }}
+                    containerClassName="absolute inset-0"
+                    imageClassName="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
 
                   {/* Dark gradient overlay on hover */}
@@ -397,10 +378,13 @@ export default function VisualFramesGallery({
 
             {/* Modal Image */}
             <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-800 shadow-md">
-              <img
-                src={getFrameImageUrl(selectedFrameModal.video_id, selectedFrameModal.id)}
+              <AuthenticatedFrameImage
+                videoId={selectedFrameModal.video_id}
+                frameId={selectedFrameModal.id}
                 alt={`Frame ${selectedFrameModal.frame_index}`}
-                className="w-full h-full object-contain"
+                containerClassName="absolute inset-0"
+                imageClassName="h-full w-full object-contain"
+                loading="eager"
               />
             </div>
 

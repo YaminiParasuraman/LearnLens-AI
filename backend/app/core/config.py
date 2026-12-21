@@ -7,21 +7,30 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+_INSECURE_SECRETS = {
+    "",
+    "secret",
+    "changeme",
+    "change-me",
+    "learnlens-ai-secret-key-change-this-in-production-2024",
+    "learnlens-development-only-secret-key-not-for-production",
+}
+
 
 class Settings(BaseSettings):
     BASE_DIR: Path = BASE_DIR
     APP_NAME: str = "Video RAG Learning Assistant Backend"
-    DEBUG: bool = True
+    ENVIRONMENT: str = "development"
+    DEBUG: bool = False
     PORT: int = 8000
     HOST: str = "127.0.0.1"
     
-    # CORS (Allows React + Vite frontend access)
+    # CORS (Allows React + Vite frontend access; no wildcard "*" with credentials)
     CORS_ORIGINS: List[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-        "*"
     ]
     
     # SQLite Database (always resolves correctly regardless of current working directory)
@@ -53,8 +62,8 @@ class Settings(BaseSettings):
     LOCAL_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     LOCAL_EMBEDDING_VERSION: str = "1"
     
-    # JWT Authentication
-    SECRET_KEY: str = "learnlens-ai-secret-key-change-this-in-production-2024"
+    # JWT Authentication (must be set via SECRET_KEY env var in production)
+    SECRET_KEY: str = "learnlens-development-only-secret-key-not-for-production"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
     
@@ -75,12 +84,15 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_url(self) -> str:
-        """Normalize DATABASE_URL for SQLAlchemy (supports SQLite and Render/Supabase PostgreSQL)."""
+        """Return an absolute SQLite SQLAlchemy URL and ensure its directory exists."""
         url = self.DATABASE_URL.strip()
-        if url.startswith("postgres://"):
-            return url.replace("postgres://", "postgresql+psycopg2://", 1)
-        if url.startswith("postgresql://"):
-            return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        if not url.startswith("sqlite"):
+            raise ValueError("Only SQLite DATABASE_URL is supported (e.g., sqlite:///./data/app.db).")
+        if url.startswith("sqlite:///./"):
+            rel = url[len("sqlite:///./"):]
+            abs_path = (self.BASE_DIR / rel).resolve()
+            abs_path.parent.mkdir(parents=True, exist_ok=True)
+            return f"sqlite:///{abs_path.as_posix()}"
         return url
 
     @property
@@ -98,6 +110,27 @@ class Settings(BaseSettings):
         path = Path(self.FRAMES_DIR)
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    def validate_security(self) -> None:
+        """Validate security configuration at startup; fail fast in production."""
+        key = (self.SECRET_KEY or "").strip()
+        if self.is_production:
+            if not key or key.lower() in _INSECURE_SECRETS or len(key) < 32:
+                raise RuntimeError(
+                    "Invalid SECRET_KEY for production: set a strong random SECRET_KEY "
+                    "(at least 32 characters) via environment variable."
+                )
+            if "*" in self.CORS_ORIGINS:
+                raise RuntimeError(
+                    "Invalid CORS_ORIGINS for production: wildcard '*' is not allowed "
+                    "when allow_credentials=True."
+                )
+        elif not key:
+            raise RuntimeError("SECRET_KEY must be configured for development.")
 
 
 settings = Settings()

@@ -3,45 +3,35 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 
 db_url = settings.sqlalchemy_database_url
-is_sqlite = db_url.startswith("sqlite")
 
 # SQLite connection configuration for multi-threaded FastAPI access
-connect_args = {
-    "check_same_thread": False,
-    "timeout": 30.0  # Wait up to 30s instead of failing with 'database is locked' immediately
-} if is_sqlite else {}
+engine = create_engine(
+    db_url,
+    connect_args={
+        "check_same_thread": False,
+        "timeout": 30.0,  # Wait up to 30s instead of failing with 'database is locked'
+    },
+    echo=False,
+)
 
-engine_kwargs = {
-    "connect_args": connect_args,
-    "echo": False,
-}
-if not is_sqlite:
-    # Render + Supabase PostgreSQL connection pooling settings
-    engine_kwargs.update({
-        "pool_pre_ping": True,
-        "pool_recycle": 300,
-        "pool_size": 5,
-        "max_overflow": 10,
-    })
 
-engine = create_engine(db_url, **engine_kwargs)
+@event.listens_for(engine, "connect")
+def set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    # Enforce foreign-key constraints, WAL mode, and busy timeout
+    cursor.execute("PRAGMA foreign_keys=ON;")
+    cursor.execute("PRAGMA journal_mode=WAL;")
+    cursor.execute("PRAGMA synchronous=NORMAL;")
+    cursor.execute("PRAGMA busy_timeout=30000;")
+    cursor.close()
 
-if is_sqlite:
-    @event.listens_for(engine, "connect")
-    def set_sqlite_pragma(dbapi_connection, connection_record):
-        cursor = dbapi_connection.cursor()
-        # WAL mode allows concurrent readers and writers without database locking
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA synchronous=NORMAL;")
-        cursor.execute("PRAGMA busy_timeout=30000;")  # 30,000 milliseconds = 30 seconds
-        cursor.close()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def migrate_db_columns():
     """Ensure newly added columns exist in SQLite database without losing data."""
-    if not is_sqlite:
+    if False:
         from sqlalchemy import text
         with engine.begin() as conn:
             conn.execute(text(
@@ -298,6 +288,16 @@ def migrate_db_columns():
                 conn.execute(text(
                     "ALTER TABLE processing_jobs "
                     "ADD COLUMN progress_percent INTEGER NOT NULL DEFAULT 0"
+                ))
+            if "retry_count" not in existing_job_cols:
+                conn.execute(text(
+                    "ALTER TABLE processing_jobs "
+                    "ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+                ))
+            if "max_retries" not in existing_job_cols:
+                conn.execute(text(
+                    "ALTER TABLE processing_jobs "
+                    "ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 3"
                 ))
 
             conn.commit()

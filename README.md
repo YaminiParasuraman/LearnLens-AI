@@ -106,9 +106,21 @@ learning-assistent/
 ├── backend/
 │   ├── app/
 │   │   ├── api/
-│   │   │   ├── auth.py
 │   │   │   ├── deps.py
-│   │   │   └── endpoints.py
+│   │   │   ├── ownership.py
+│   │   │   ├── endpoints.py  # compatibility exports
+│   │   │   └── routers/
+│   │   │       ├── auth.py
+│   │   │       ├── videos.py
+│   │   │   ├── helpers.py
+│   │   │       ├── youtube.py
+│   │   │       ├── transcripts.py
+│   │   │       ├── quizzes.py
+│   │   │       ├── notes.py
+│   │   │       ├── chat.py
+│   │   │       ├── exports.py
+│   │   │       ├── health.py
+│   │   │       └── router.py
 │   │   │
 │   │   ├── core/
 │   │   │   ├── config.py
@@ -379,3 +391,37 @@ Students can understand concepts, ask questions, generate notes, practice quizze
 
 ⭐ If you find this project useful, consider giving the repository a star on GitHub.
 
+
+---
+
+## Tools & Technologies Used
+
+### Frontend
+- **React 18** (`react`, `react-dom`) — Component-based UI
+- **Vite 5** (`vite`, `@vitejs/plugin-react`) — Fast dev server and production bundler
+- **Tailwind CSS 3** (`tailwindcss`, `postcss`, `autoprefixer`) — Utility-first styling with class-based Dark/Light theme support
+- **Lucide React** (`lucide-react`) — Icon library
+
+### Backend
+- **FastAPI** (`fastapi`) — REST API framework
+- **Uvicorn** (`uvicorn[standard]`) — ASGI web server
+- **SQLAlchemy 2** (`sqlalchemy`) — ORM and database layer
+- **Pydantic & Pydantic Settings** (`pydantic`, `pydantic-settings`) — Request/response validation and configuration
+- **Python Multipart** (`python-multipart`) — File upload handling
+- **Authentication & Security** (`passlib[bcrypt]`, `python-jose[cryptography]`) — Password hashing and JWT authentication
+
+### AI, RAG, Speech & Media Processing
+- **Groq SDK** (`groq`) — Cloud LLM inference for RAG answers, study notes, and quiz generation
+- **Sentence Transformers** (`sentence-transformers`) — Local vector embeddings for semantic similarity search
+- **Faster Whisper** (`faster-whisper`) — Local speech-to-text transcription
+- **Tesserocr & Pillow** (`tesserocr`, `Pillow`) — OCR text extraction from lecture video frames
+- **FFmpeg** (`imageio-ffmpeg`) — Video duration probing, audio extraction, and frame capture
+- **YouTube Integration** (`youtube-transcript-api`, `yt-dlp`) — YouTube transcript and metadata extraction
+- **Tiktoken** (`tiktoken`) — Token counting/chunking utilities
+- **Document Export** (`reportlab`, `python-docx`) — PDF and DOCX export support
+
+### Database
+- **SQLite** (`app.db`) — The application's only supported relational database
+
+### Testing & HTTP
+- **HTTPX** (`httpx`) — HTTP client for API testing

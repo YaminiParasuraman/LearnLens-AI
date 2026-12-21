@@ -20,10 +20,10 @@ import {
   fetchVideoNotes,
   generateNotes,
   downloadVideoNotes,
-  getFrameImageUrl,
   subscribeToDataChanges
 } from '../services/api';
 import { stripNoteTimestampReferences } from '../utils/studyNotes';
+import AuthenticatedFrameImage from '../components/video/AuthenticatedFrameImage';
 
 const SECTION_CONFIG = {
   introduction: {
@@ -838,18 +838,22 @@ export default function StudyNotesPage({ onSelectTab }) {
 
                         {/* Render Actual Video Frame Image */}
                         <div className="relative rounded-xl overflow-hidden border border-slate-700 bg-black/40 group">
-                          <img
-                            src={
-                              note.frame_id
-                                ? getFrameImageUrl(note.video_id, note.frame_id)
-                                : note.frame_image_url
-                            }
-                            alt="Lecture Diagram Slide"
-                            className="w-full max-h-80 object-contain mx-auto"
-                            onError={(e) => {
-                              e.target.style.display = 'none';
-                            }}
-                          />
+                          {note.frame_id ? (
+                            <AuthenticatedFrameImage
+                              videoId={note.video_id}
+                              frameId={note.frame_id}
+                              alt="Lecture Diagram Slide"
+                              containerClassName="relative h-80 w-full"
+                              imageClassName="mx-auto max-h-80 w-full object-contain"
+                              loading="lazy"
+                            />
+                          ) : (
+                            <img
+                              src={note.frame_image_url}
+                              alt="Lecture Diagram Slide"
+                              className="mx-auto max-h-80 w-full object-contain"
+                            />
+                          )}
                         </div>
 
                         <p className="text-[11px] text-slate-400 italic text-center">

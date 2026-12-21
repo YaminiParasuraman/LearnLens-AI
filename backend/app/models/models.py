@@ -199,6 +199,8 @@ class ProcessingJob(Base):
     elapsed_seconds = Column(Integer, default=0)
     last_heartbeat_at = Column(DateTime, default=datetime.utcnow)
     error_message = Column(Text, nullable=True)
+    retry_count = Column(Integer, default=0, nullable=False)
+    max_retries = Column(Integer, default=3, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     video = relationship("Video", back_populates="processing_jobs")

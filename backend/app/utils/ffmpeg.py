@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import platform
@@ -31,6 +32,21 @@ def get_ffmpeg_binary() -> str:
     raise RuntimeError("FFmpeg is not installed or not in PATH.")
 
 
+def get_ffprobe_binary() -> Optional[str]:
+    ffmpeg_binary = (
+        IMAGEIO_FFMPEG
+        if IMAGEIO_FFMPEG and Path(IMAGEIO_FFMPEG).is_file()
+        else shutil.which("ffmpeg")
+    )
+    if ffmpeg_binary:
+        sibling = Path(ffmpeg_binary).with_name(
+            "ffprobe.exe" if os.name == "nt" else "ffprobe"
+        )
+        if sibling.is_file():
+            return str(sibling)
+    return shutil.which("ffprobe")
+
+
 def check_ffmpeg_installed() -> bool:
     """Checks if ffmpeg is available."""
     try:
@@ -54,20 +70,57 @@ def format_seconds(seconds: float) -> str:
 
 def get_video_duration(video_path: Path) -> Optional[float]:
     """
-    Retrieves video duration by executing ffmpeg banner probe and parsing stderr.
-    Works reliably without needing a separate ffprobe binary.
+    Retrieves the video-stream duration using ffprobe, with an FFmpeg banner fallback.
     """
+    ffprobe_bin = get_ffprobe_binary()
+    if ffprobe_bin:
+        try:
+            result = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v", "error",
+                    "-select_streams", "v:0",
+                    "-show_entries", "stream=duration:format=duration",
+                    "-of", "json",
+                    str(video_path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                timeout=30,
+            )
+            if result.returncode == 0:
+                probe = json.loads(result.stdout)
+                if not probe.get("streams"):
+                    return None
+                raw_duration = (
+                    probe["streams"][0].get("duration")
+                    or probe.get("format", {}).get("duration")
+                )
+                duration = float(raw_duration)
+                return duration if math.isfinite(duration) and duration > 0 else None
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            pass
+
     try:
         ffmpeg_bin = get_ffmpeg_binary()
         cmd = [ffmpeg_bin, "-i", str(video_path)]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=30,
+        )
         
         # Look for Duration: 00:01:23.45 in ffmpeg output
         match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
         if match:
             hours, minutes, seconds = match.groups()
             return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    except Exception as e:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         print(f"Error determining duration for {video_path}: {e}")
     return None
 
@@ -115,9 +168,19 @@ def extract_frames(
     ffmpeg_bin = get_ffmpeg_binary()
     output_dir.mkdir(parents=True, exist_ok=True)
     vf_filter = f"fps=1/{interval_seconds},scale='min({max_width},iw)':-2"
-    duration = duration_seconds or (
-        get_video_duration(video_path) if progress_callback else None
+    raw_duration = (
+        duration_seconds
+        if duration_seconds is not None
+        else get_video_duration(video_path)
     )
+    try:
+        duration = float(raw_duration) if raw_duration is not None else None
+    except (TypeError, ValueError) as error:
+        raise FrameExtractionError("Video duration must be a positive number.") from error
+    if duration is not None and (
+        not math.isfinite(duration) or duration <= 0
+    ):
+        raise FrameExtractionError("Video duration must be a positive number.")
     expected_frame_count = (
         math.ceil(duration / interval_seconds)
         if duration is not None and duration > 0
@@ -158,8 +221,8 @@ def extract_frames(
                 frame["frame_index"] for frame in staged_metadata
             }
             expected_indices_present = (
-                expected_frame_count is None
-                or set(range(1, expected_frame_count + 1)).issubset(actual_indices)
+                expected_frame_count is not None
+                and set(range(1, expected_frame_count + 1)).issubset(actual_indices)
             )
             extraction_complete = (
                 return_code == 0
@@ -191,6 +254,11 @@ def extract_frames(
                     "FFmpeg produced "
                     f"{len(staged_metadata)} valid frames; expected at least "
                     f"{expected_frame_count}."
+                )
+            elif expected_frame_count is None:
+                message = (
+                    "Unable to determine video duration; frame extraction "
+                    "completeness cannot be verified."
                 )
             else:
                 message = "FFmpeg completed without producing any valid JPEG frames."
@@ -339,7 +407,9 @@ def _discover_valid_frames(
             continue
         try:
             with Image.open(frame_file) as image:
-                image.verify()
+                if image.format != "JPEG" or image.width <= 0 or image.height <= 0:
+                    continue
+                image.load()
         except (OSError, UnidentifiedImageError, ValueError):
             continue
         frame_index = int(match.group(1))

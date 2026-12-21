@@ -21,17 +21,14 @@ def get_db() -> Generator:
 
 def get_current_user(
     token: Optional[str] = Depends(oauth2_scheme),
-    auth_token: Optional[str] = Query(None, alias="token"),
     db: Session = Depends(get_db)
 ):
     """
-    FastAPI dependency that extracts and validates the JWT Bearer token (from Header or Query param),
+    FastAPI dependency that extracts and validates the JWT Bearer token from the Authorization header,
     then returns the authenticated User object.
-    Supports ?token=... for HTML5 video and image tags where custom headers cannot be set.
     Raises 401 if token is missing, invalid, or user not found.
     """
-    actual_token = token or auth_token
-    if not actual_token:
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated",
@@ -39,8 +36,8 @@ def get_current_user(
         )
 
     from app.core.security import decode_access_token
-    payload = decode_access_token(actual_token)
-    if not payload:
+    payload = decode_access_token(token)
+    if not payload or payload.get("scope") == "media":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
@@ -65,22 +62,57 @@ def get_current_user(
     return user
 
 
+def get_media_user(
+    video_id: int,
+    token: Optional[str] = Depends(oauth2_scheme),
+    media_token: Optional[str] = Query(None, alias="media_token"),
+    db: Session = Depends(get_db),
+):
+    """
+    Authenticate media requests (video stream / frame images) via Bearer header
+    or a short-lived, video-scoped ?media_token=... query parameter.
+    """
+    from app.core.security import decode_access_token, decode_media_token
+    from app.models.models import User
+
+    payload = None
+    if token:
+        payload = decode_access_token(token)
+        if payload and payload.get("scope") == "media":
+            payload = None
+    elif media_token:
+        payload = decode_media_token(media_token, expected_video_id=video_id)
+
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired media token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = db.query(User).filter(User.id == int(payload["sub"])).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found",
+        )
+    return user
+
+
 def get_current_user_optional(
     token: Optional[str] = Depends(oauth2_scheme),
-    auth_token: Optional[str] = Query(None, alias="token"),
     db: Session = Depends(get_db)
 ):
     """
     Optional auth dependency: returns User if token is valid, None otherwise.
     Use for endpoints that work with or without authentication.
     """
-    actual_token = token or auth_token
-    if not actual_token:
+    if not token:
         return None
     try:
         from app.core.security import decode_access_token
-        payload = decode_access_token(actual_token)
-        if not payload:
+        payload = decode_access_token(token)
+        if not payload or payload.get("scope") == "media":
             return None
         user_id = payload.get("sub")
         if not user_id:

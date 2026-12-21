@@ -12,6 +12,7 @@ from app.utils.ffmpeg import (
     FrameExtractionError,
     extract_frames,
     get_ffmpeg_binary,
+    get_video_duration,
 )
 
 
@@ -59,6 +60,9 @@ class FrameExtractionTests(unittest.TestCase):
                 self.assertEqual(len(frames), expected_count)
                 self.assertEqual(timestamps, list(range(0, 1200, interval)))
                 self.assertEqual(len(list(output_dir.glob("frame_*.jpg"))), expected_count)
+
+    def test_video_duration_probe_uses_video_stream_metadata(self):
+        self.assertAlmostEqual(get_video_duration(self.video_path), 1200, places=1)
 
     def test_extracts_av1_frames_as_valid_jpegs(self):
         av1_video = self.test_root / "av1_sample.mp4"
@@ -381,6 +385,37 @@ class FrameExtractionTests(unittest.TestCase):
             [frame["frame_index"] for frame in raised.exception.frames_metadata],
             [1],
         )
+
+    def test_unknown_duration_does_not_mark_successful_output_as_complete(self):
+        output_dir = self.test_root / "frames_unknown_duration"
+
+        class FakeProcess:
+            stdout = io.StringIO("")
+            stderr = io.StringIO("")
+            returncode = 0
+
+            def wait(self, timeout=None):
+                if timeout is None:
+                    raise AssertionError("FFmpeg wait must be bounded by a timeout.")
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+        def fake_popen(command, **_kwargs):
+            output_pattern = Path(command[-1])
+            Image.new("RGB", (16, 16), "cyan").save(
+                output_pattern.with_name("frame_0001.jpg")
+            )
+            return FakeProcess()
+
+        with patch("app.utils.ffmpeg.get_video_duration", return_value=None):
+            with patch("app.utils.ffmpeg.subprocess.Popen", side_effect=fake_popen):
+                with self.assertRaisesRegex(
+                    FrameExtractionError,
+                    "Unable to determine video duration",
+                ):
+                    extract_frames(self.video_path, output_dir, interval_seconds=5)
 
 
 if __name__ == "__main__":

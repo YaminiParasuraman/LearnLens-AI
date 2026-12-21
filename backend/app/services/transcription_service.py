@@ -91,10 +91,32 @@ class TranscriptionService:
     ) -> List[Dict[str, Any]]:
         """Transcribe 16kHz mono WAV using cached Faster-Whisper model with VAD filtering."""
         import time as _t
+        import wave
+        import numpy as np
+
         t0 = _t.perf_counter()
+
+        with wave.open(str(audio_path), "rb") as audio_file:
+            if (
+                audio_file.getcomptype() != "NONE"
+                or audio_file.getnchannels() != 1
+                or audio_file.getsampwidth() != 2
+                or audio_file.getframerate() != 16000
+            ):
+                raise ValueError(
+                    "Faster-Whisper input must be 16 kHz, mono, 16-bit PCM WAV."
+                )
+            samples = np.frombuffer(
+                audio_file.readframes(audio_file.getnframes()),
+                dtype="<i2",
+            ).astype(np.float32)
+        if samples.size == 0:
+            raise ValueError("Faster-Whisper input WAV contains no audio samples.")
+        samples /= 32768.0
+
         model = self._get_faster_whisper_model()
         segments_iter, info = model.transcribe(
-            str(audio_path),
+            samples,
             beam_size=1,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},

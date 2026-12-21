@@ -17,8 +17,7 @@ from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine, SessionLocal, migrate_db_columns
 from app.db.seed import seed_initial_data_if_empty
-from app.api.endpoints import router as api_router
-from app.api.auth import router as auth_router
+from app.api.routers.router import api_router, system_router
 from app.services.video_processor import video_processor
 from app.services.ocr_service import ocr_service
 import app.models.models  # Ensures all models are imported for table creation
@@ -26,11 +25,15 @@ import app.models.models  # Ensures all models are imported for table creation
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings.validate_security()
     video_processor.start()
     try:
         # 1. Create tables on startup and migrate columns
         Base.metadata.create_all(bind=engine)
         migrate_db_columns()
+
+        # 2. Recover any interrupted background video jobs
+        video_processor.recover_interrupted_jobs()
 
         # 2. Seed initial realistic demo data if database is empty
         db = SessionLocal()
@@ -78,38 +81,9 @@ async def global_exception_handler(request: Request, exc: Exception):
         }
     )
 
-# Root route
-@app.get("/", tags=["Root"])
-async def root():
-    return {
-        "message": "Welcome to Video RAG Learning Assistant API",
-        "status": "online",
-        "documentation": "/docs",
-        "endpoints": {
-            "health": "/api/health",
-            "videos": "/api/videos",
-            "upload_video": "/api/videos/upload",
-            "notes": "/api/notes",
-            "conversations": "/api/conversations",
-            "quizzes": "/api/quizzes",
-            "chat": "/api/chat"
-        }
-    }
-
-# Favicon handler
-@app.get("/favicon.ico", include_in_schema=False)
-async def favicon():
-    from fastapi import Response
-    return Response(status_code=204)
-
-# Convenience alias for health check without /api prefix
-@app.get("/health", include_in_schema=False)
-async def health_alias():
-    return {"status": "healthy", "service": settings.APP_NAME}
-
-# Register API Routers under /api
+# Register application and API routers.
+app.include_router(system_router)
 app.include_router(api_router, prefix="/api")
-app.include_router(auth_router, prefix="/api")
 
 if __name__ == "__main__":
     import multiprocessing

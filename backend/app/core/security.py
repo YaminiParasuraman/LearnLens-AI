@@ -114,3 +114,21 @@ def decode_access_token(token: str) -> Optional[dict]:
         return payload
     except Exception:
         return None
+
+
+def create_media_token(user_id: int, video_id: int, expires_delta_seconds: int = 300) -> str:
+    """Create a short-lived, resource-scoped JWT for media streaming/frame image access."""
+    return create_access_token(
+        {"sub": str(user_id), "vid": int(video_id), "scope": "media"},
+        expires_delta_seconds=expires_delta_seconds,
+    )
+
+
+def decode_media_token(token: str, expected_video_id: Optional[int] = None) -> Optional[dict]:
+    """Validate a short-lived media token and verify its scope and video_id."""
+    payload = decode_access_token(token)
+    if not payload or payload.get("scope") != "media":
+        return None
+    if expected_video_id is not None and payload.get("vid") != int(expected_video_id):
+        return None
+    return payload

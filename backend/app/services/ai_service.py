@@ -25,6 +25,8 @@ INSUFFICIENT_VIDEO_INFORMATION = "I couldn't find enough information about that 
 MAX_GENERATION_FRAME_CONTEXT = 10
 MAX_QUIZ_PROMPT_CHARS = 10_000
 MAX_QUIZ_TITLE_CHARS = 200
+GROQ_GPT_OSS_MODELS = frozenset({"openai/gpt-oss-120b", "openai/gpt-oss-20b"})
+GROQ_GPT_OSS_MAX_COMPLETION_TOKENS = 65_536
 MAX_GENERATION_CACHE_ENTRIES = 256
 GENERATION_CACHE_TTL_SECONDS = 300
 GROQ_MAX_RETRIES = 2
@@ -96,15 +98,57 @@ def _is_groq_tpm_message(message: Any) -> bool:
     )
 
 
-def _study_notes_token_count(text: str) -> int:
-    try:
-        import tiktoken
+_TIKTOKEN_ENCODING = None
+_TIKTOKEN_UNAVAILABLE = False
+_TIKTOKEN_LOCK = threading.Lock()
 
-        return len(tiktoken.get_encoding("o200k_base").encode(text, disallowed_special=()))
-    except (ImportError, ValueError, RuntimeError):
-        lexical_tokens = len(re.findall(r"\w+|[^\w\s]", text, flags=re.UNICODE))
-        byte_tokens = math.ceil(len(text.encode("utf-8")) / 3)
-        return max(math.ceil(lexical_tokens * 1.15), byte_tokens)
+
+def _approximate_token_count(text: str) -> int:
+    """Deterministic conservative fallback token estimator when tiktoken is unavailable offline."""
+    if not text:
+        return 0
+    lexical_tokens = len(re.findall(r"\w+|[^\w\s]", text, flags=re.UNICODE))
+    byte_tokens = math.ceil(len(text.encode("utf-8")) / 3)
+    return max(math.ceil(lexical_tokens * 1.15), byte_tokens)
+
+
+def _get_tiktoken_encoding():
+    """Load and cache tiktoken o200k_base once; never retry failed network downloads."""
+    global _TIKTOKEN_ENCODING, _TIKTOKEN_UNAVAILABLE
+    if _TIKTOKEN_ENCODING is not None:
+        return _TIKTOKEN_ENCODING
+    if _TIKTOKEN_UNAVAILABLE:
+        return None
+    with _TIKTOKEN_LOCK:
+        if _TIKTOKEN_ENCODING is not None:
+            return _TIKTOKEN_ENCODING
+        if _TIKTOKEN_UNAVAILABLE:
+            return None
+        try:
+            import tiktoken
+
+            _TIKTOKEN_ENCODING = tiktoken.get_encoding("o200k_base")
+            return _TIKTOKEN_ENCODING
+        except Exception as exc:
+            _TIKTOKEN_UNAVAILABLE = True
+            logger.warning(
+                "tiktoken o200k_base encoding unavailable (offline or missing cache); "
+                "using deterministic approximate token estimator: %s",
+                exc,
+            )
+            return None
+
+
+def _study_notes_token_count(text: str) -> int:
+    if not text:
+        return 0
+    encoding = _get_tiktoken_encoding()
+    if encoding is not None:
+        try:
+            return len(encoding.encode(text, disallowed_special=()))
+        except Exception as exc:
+            logger.warning("tiktoken encode failed; falling back to approximate estimator: %s", exc)
+    return _approximate_token_count(text)
 
 
 class _StudyNotesTokenBudget:
@@ -437,6 +481,30 @@ def _is_groq_json_mode_error(error: Exception) -> bool:
             "json schema",
         )
     )
+
+
+def _is_groq_completion_truncation_error(error: GroqAPIError) -> bool:
+    if error.status_code != 400:
+        return False
+    error_message = str(error.provider_message or error).casefold()
+    return any(
+        marker in error_message
+        for marker in (
+            "max completion tokens reached",
+            "output was truncated",
+            "truncated to fit max_completion_tokens",
+            "completion tokens exceeded",
+        )
+    )
+
+
+def _quiz_output_token_budget(model: str, num_questions: int) -> int:
+    if model in GROQ_GPT_OSS_MODELS:
+        return min(
+            GROQ_GPT_OSS_MAX_COMPLETION_TOKENS,
+            4_096 + 2_048 * num_questions,
+        )
+    return min(8_192, max(4_096, 1_024 + 1_024 * num_questions))
 
 
 def _groq_request_id(error: Exception) -> Optional[str]:
@@ -805,18 +873,32 @@ def _parse_json_object(raw_response: str) -> Dict[str, Any]:
 
 
 def _is_valid_json_value(raw_response: str) -> bool:
-    try:
-        if isinstance(raw_response, str) and "[" in raw_response:
-            cleaned = raw_response.strip()
-            fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.I | re.S)
-            if fenced:
-                cleaned = fenced.group(1).strip()
-            parsed_response = json.loads(cleaned)
-            return isinstance(parsed_response, (dict, list))
-        parsed_response = _parse_json_object(raw_response)
-    except (TypeError, ValueError):
+    if not isinstance(raw_response, str):
         return False
-    return isinstance(parsed_response, dict)
+
+    cleaned = raw_response.strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.I | re.S)
+    if fenced:
+        cleaned = fenced.group(1).strip()
+
+    def reject_constant(value: str):
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    decoder = json.JSONDecoder(parse_constant=reject_constant)
+    candidates = [cleaned]
+    candidates.extend(
+        cleaned[index:]
+        for index, character in enumerate(cleaned)
+        if character in "[{"
+    )
+    for candidate in candidates:
+        try:
+            parsed_response, _ = decoder.raw_decode(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(parsed_response, (dict, list)):
+            return True
+    return False
 
 
 def _is_valid_question_interpretation(raw_response: str) -> bool:
@@ -1531,6 +1613,8 @@ class CloudAIService:
                     "messages": messages,
                     "max_completion_tokens": token_limit,
                 }
+                if operation == "Quiz generation" and model in GROQ_GPT_OSS_MODELS:
+                    request["reasoning_effort"] = "low"
                 if include_response_format:
                     request["response_format"] = selected_response_format
                 request_input_token_count = (
@@ -1630,6 +1714,21 @@ class CloudAIService:
             response_text = None
             if response and response.choices:
                 response_text = response.choices[0].message.content
+            if response_text and not _is_valid_json_value(response_text):
+                import re
+                stripped = response_text.strip()
+                fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", stripped, re.IGNORECASE)
+                if fence_match:
+                    candidate = fence_match.group(1).strip()
+                    if _is_valid_json_value(candidate):
+                        response_text = candidate
+                if not _is_valid_json_value(response_text):
+                    start_obj = stripped.find("{")
+                    end_obj = stripped.rfind("}")
+                    if start_obj != -1 and end_obj > start_obj:
+                        candidate = stripped[start_obj : end_obj + 1]
+                        if _is_valid_json_value(candidate):
+                            response_text = candidate
             response_received = bool(response_text)
             valid_json = bool(response_text and _is_valid_json_value(response_text))
             validator_passed = (
@@ -3201,6 +3300,14 @@ class CloudAIService:
         candidate: Any,
         valid_frame_ids: set,
     ) -> tuple:
+        if isinstance(candidate, dict):
+            for wrapper_key in ("notes", "study_notes", "sections", "items", "data"):
+                if isinstance(candidate.get(wrapper_key), list):
+                    candidate = candidate[wrapper_key]
+                    break
+            else:
+                if "title" in candidate:
+                    candidate = [candidate]
         if not isinstance(candidate, list) or not candidate:
             return [], "Expected a non-empty JSON array of study-note objects."
 
@@ -3731,32 +3838,89 @@ class CloudAIService:
         - question_type: str ('conceptual', 'definition', 'practical_application', 'code_based', 'diagram_based', 'teacher_explanation')
         """
         from app.utils.ffmpeg import format_seconds
-        from app.services.quiz_generator import validate_quiz_question
+        from app.services.quiz_generator import (
+            InvalidQuizResponseError,
+            normalize_quiz_response,
+            normalize_quiz_timestamp,
+        )
 
-        # Format transcript lines with timestamps
+        if isinstance(num_questions, bool) or not isinstance(num_questions, int) or not 1 <= num_questions <= 20:
+            raise ValueError("num_questions must be an integer between 1 and 20.")
+
         transcript_lines = []
-        for t in transcripts:
-            st = t.get("start_time", 0.0)
-            ts = t.get("timestamp_formatted") or format_seconds(st)
-            txt = t.get("text", "").strip()
-            if txt:
-                transcript_lines.append(f"[{ts}] {txt}")
+        grounding_sources = []
+        valid_timestamps = set()
+        for transcript in transcripts if isinstance(transcripts, list) else []:
+            if not isinstance(transcript, dict):
+                continue
+            text = transcript.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            text = text.strip()
+            timestamp = None
+            formatted_timestamp = transcript.get("timestamp_formatted")
+            if isinstance(formatted_timestamp, str) and formatted_timestamp.strip():
+                try:
+                    timestamp = normalize_quiz_timestamp(formatted_timestamp)
+                except ValueError:
+                    timestamp = None
+            if not timestamp:
+                try:
+                    start_time = transcript.get("start_time")
+                    if isinstance(start_time, (int, float)) and not isinstance(start_time, bool):
+                        timestamp = normalize_quiz_timestamp(format_seconds(start_time))
+                except (TypeError, ValueError, OverflowError):
+                    timestamp = None
+            transcript_lines.append(
+                f"[{timestamp}] {text}" if timestamp else text
+            )
+            grounding_sources.append(text)
+            if timestamp:
+                valid_timestamps.add(timestamp)
 
         frames_lines = []
-        if frames:
-            prompt_frames = _sample_evenly_spaced(
-                frames,
-                MAX_GENERATION_FRAME_CONTEXT,
-            )
-            frames_lines = [
-                f"[{f.get('timestamp_formatted', '00:00')}] Slide description: {f.get('visual_description', '')}"
-                for f in prompt_frames
-            ]
+        usable_frames = [frame for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
+        if usable_frames:
+            prompt_frames = _sample_evenly_spaced(usable_frames, MAX_GENERATION_FRAME_CONTEXT)
+            for frame in prompt_frames:
+                description = frame.get("visual_description")
+                ocr_text = frame.get("ocr_text")
+                frame_parts = [
+                    value.strip()
+                    for value in (description, ocr_text)
+                    if isinstance(value, str) and value.strip()
+                ]
+                if not frame_parts:
+                    continue
+                timestamp = None
+                formatted_timestamp = frame.get("timestamp_formatted")
+                if isinstance(formatted_timestamp, str) and formatted_timestamp.strip():
+                    try:
+                        timestamp = normalize_quiz_timestamp(formatted_timestamp)
+                    except ValueError:
+                        timestamp = None
+                if not timestamp:
+                    try:
+                        raw_timestamp = frame.get("timestamp")
+                        if isinstance(raw_timestamp, (int, float)) and not isinstance(raw_timestamp, bool):
+                            timestamp = normalize_quiz_timestamp(format_seconds(raw_timestamp))
+                    except (TypeError, ValueError, OverflowError):
+                        timestamp = None
+                label = f"[{timestamp}] " if timestamp else ""
+                frame_evidence = "\n".join(frame_parts)
+                frames_lines.append(f"{label}Slide evidence: {frame_evidence}")
+                grounding_sources.append(frame_evidence)
+                if timestamp:
+                    valid_timestamps.add(timestamp)
 
-        if transcript_lines:
+        if transcript_lines or frames_lines:
             try:
                 self._get_groq_client()
-                prompt_video_title = str(video_title or "")[:MAX_QUIZ_TITLE_CHARS]
+                prompt_video_title = (
+                    video_title.strip()[:MAX_QUIZ_TITLE_CHARS]
+                    if isinstance(video_title, str)
+                    else ""
+                )
 
                 def build_quiz_prompt(
                     transcript_context: str,
@@ -3774,17 +3938,20 @@ class CloudAIService:
                         "CRITICAL RULES:\n"
                         "1. Use ONLY facts, code, and definitions explicitly taught in this lecture.\n"
                         "2. DO NOT hallucinate, invent concepts, or use generic outside trivia.\n"
-                        "3. Cover a mixture of question types: conceptual, definition, practical application, code-based, diagram-based, and teacher explanations.\n"
-                        "4. Every question MUST have EXACTLY 4 options: A, B, C, and D.\n"
-                        "5. ALL FOUR OPTIONS within a question must be UNIQUE and relevant to the lecture topic. DO NOT reuse identical distractor sets across questions.\n"
-                        "6. Randomize the correct answer position across A, B, C, and D (DO NOT make B or A always correct).\n"
-                        "7. Set 'correct_answer' to 'A', 'B', 'C', or 'D'.\n"
-                        "8. Include a short explanation citing the exact lecture moment and timestamp.\n\n"
+                        "3. Include a short exact, contiguous quote in source_transcript from the supplied transcript or slide evidence for every question.\n"
+                        "4. Use only a timestamp that appears in the supplied evidence; use an empty string only if that evidence has no timestamp.\n"
+                        "5. Cover a mixture of question types where the lecture supports them; do not force unsupported types.\n"
+                        "6. Every question MUST have EXACTLY 4 options with unique A-D ids and distinct, non-empty text.\n"
+                        "7. ALL FOUR OPTIONS must be relevant to the lecture topic. DO NOT reuse identical distractor sets across questions.\n"
+                        "8. Randomize the correct answer position across A, B, C, and D.\n"
+                        "9. Set correct_answer to the id of the single correct option.\n"
+                        "10. Include an explanation supported by the quoted evidence.\n\n"
                         f"LECTURE TRANSCRIPT:\n{transcript_context}"
                         f"{frames_summary}\n\n"
-                        "Return ONLY a JSON array with questions in this exact structure:\n"
-                        "[\n"
-                        "  {\n"
+                        "Return only a JSON object with a questions array in this exact structure:\n"
+                        "{\n"
+                        "  \"questions\": [\n"
+                        "    {\n"
                         "    \"question\": \"Question text here?\",\n"
                         "    \"options\": [\n"
                         "      {\"id\": \"A\", \"text\": \"First option\"},\n"
@@ -3797,8 +3964,9 @@ class CloudAIService:
                         "    \"timestamp\": \"02:22\",\n"
                         "    \"source_transcript\": \"Exact sentence from transcript\",\n"
                         "    \"question_type\": \"code_based\"\n"
-                        "  }\n"
-                        "]"
+                        "    }\n"
+                        "  ]\n"
+                        "}"
                     )
 
                 empty_context_prompt = build_quiz_prompt("", [])
@@ -3850,34 +4018,162 @@ class CloudAIService:
                     MAX_QUIZ_PROMPT_CHARS,
                 )
 
+                selected_model = self._select_groq_model("Quiz generation")
+                response_format: Dict[str, Any] = {"type": "json_object"}
+                if selected_model in GROQ_GPT_OSS_MODELS:
+                    response_format = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "lecture_quiz",
+                            "strict": True,
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "questions": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "question": {"type": "string"},
+                                                "options": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "string",
+                                                                "enum": ["A", "B", "C", "D"],
+                                                            },
+                                                            "text": {"type": "string"},
+                                                        },
+                                                        "required": ["id", "text"],
+                                                        "additionalProperties": False,
+                                                    },
+                                                },
+                                                "correct_answer": {
+                                                    "type": "string",
+                                                    "enum": ["A", "B", "C", "D"],
+                                                },
+                                                "explanation": {"type": "string"},
+                                                "timestamp": {"type": "string"},
+                                                "source_transcript": {"type": "string"},
+                                                "question_type": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "conceptual",
+                                                        "definition",
+                                                        "practical_application",
+                                                        "code_based",
+                                                        "diagram_based",
+                                                        "teacher_explanation",
+                                                    ],
+                                                },
+                                            },
+                                            "required": [
+                                                "question",
+                                                "options",
+                                                "correct_answer",
+                                                "explanation",
+                                                "timestamp",
+                                                "source_transcript",
+                                                "question_type",
+                                            ],
+                                            "additionalProperties": False,
+                                        },
+                                    },
+                                },
+                                "required": ["questions"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    }
+
                 def valid_quiz_response(raw_response: str) -> bool:
                     try:
-                        quizzes = json.loads(_strip_json_code_fence(raw_response))
+                        normalize_quiz_response(
+                            raw_response,
+                            minimum_questions=min(3, num_questions),
+                            maximum_questions=num_questions,
+                            grounding_sources=grounding_sources,
+                            require_grounding=True,
+                            valid_timestamps=sorted(valid_timestamps),
+                            require_timestamp=bool(valid_timestamps),
+                        )
                     except (TypeError, ValueError):
                         return False
-                    if not isinstance(quizzes, list):
-                        return False
-                    valid_quizzes = [
-                        question for question in quizzes
-                        if validate_quiz_question(question)
-                    ]
-                    return len(valid_quizzes) >= min(3, num_questions)
+                    return True
 
-                raw = self._generate_json_response(
-                    prompt,
-                    "Quiz generation",
-                    response_validator=valid_quiz_response,
+                initial_output_tokens = _quiz_output_token_budget(
+                    selected_model,
+                    num_questions,
                 )
+
+                def generate_quiz_response(max_output_tokens: int) -> Optional[str]:
+                    return self._generate_json_response(
+                        prompt,
+                        "Quiz generation",
+                        response_validator=valid_quiz_response,
+                        max_output_tokens=max_output_tokens,
+                        response_format=response_format,
+                    )
+
+                try:
+                    raw = generate_quiz_response(initial_output_tokens)
+                except GroqAPIError as error:
+                    if not _is_groq_completion_truncation_error(error):
+                        raise
+                    if selected_model in GROQ_GPT_OSS_MODELS and (
+                        initial_output_tokens < GROQ_GPT_OSS_MAX_COMPLETION_TOKENS
+                    ):
+                        logger.warning(
+                            "Groq quiz output was truncated; retrying once with the model completion limit "
+                            "model=%s initial_max_completion_tokens=%s retry_max_completion_tokens=%s",
+                            selected_model,
+                            initial_output_tokens,
+                            GROQ_GPT_OSS_MAX_COMPLETION_TOKENS,
+                        )
+                        try:
+                            raw = generate_quiz_response(
+                                GROQ_GPT_OSS_MAX_COMPLETION_TOKENS
+                            )
+                        except GroqAPIError as retry_error:
+                            if not _is_groq_completion_truncation_error(retry_error):
+                                raise
+                            logger.warning(
+                                "Groq quiz output remained truncated at the model completion limit; "
+                                "using evidence-based fallback model=%s",
+                                selected_model,
+                            )
+                            raw = None
+                    else:
+                        logger.warning(
+                            "Groq quiz output was truncated and cannot be safely retried for model=%s; "
+                            "using evidence-based fallback",
+                            selected_model,
+                        )
+                        raw = None
                 if raw:
-                    quizzes = json.loads(_strip_json_code_fence(raw))
-                    if isinstance(quizzes, list) and quizzes:
-                        valid_quizzes = [q for q in quizzes if validate_quiz_question(q)]
-                        if len(valid_quizzes) >= min(3, num_questions):
-                            return valid_quizzes[:num_questions]
+                    try:
+                        return normalize_quiz_response(
+                            raw,
+                            minimum_questions=min(3, num_questions),
+                            maximum_questions=num_questions,
+                            grounding_sources=grounding_sources,
+                            require_grounding=True,
+                            valid_timestamps=sorted(valid_timestamps),
+                            require_timestamp=bool(valid_timestamps),
+                        )
+                    except InvalidQuizResponseError:
+                        logger.warning(
+                            "Groq quiz response could not be normalized; using evidence-based fallback."
+                        )
             except GroqAPIError:
                 raise
-            except Exception as e:
-                logger.warning(f"Groq quiz generation error: {e}. Using grounded lecture generator.")
+            except Exception as error:
+                logger.warning(
+                    "Groq quiz generation failed exception_class=%s; using evidence-based fallback.",
+                    type(error).__name__,
+                )
 
         # Grounded Fallback
         return self._heuristic_quiz(transcripts, video_title, num_questions, frames=frames)

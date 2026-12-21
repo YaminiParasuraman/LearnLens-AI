@@ -18,7 +18,7 @@ Browser
        │ JSON, multipart uploads, media requests
        ▼
   FastAPI application (/api)
-       ├── SQLAlchemy ── SQLite (default) or PostgreSQL
+       ├── SQLAlchemy ── SQLite only
        ├── Local files ── uploads, extracted frames, temporary media
        ├── In-process worker pools ── video and frame processing
        ├── FFmpeg / FFprobe ── audio extraction, frame sampling, probing
@@ -50,8 +50,10 @@ worker pools and releases OCR and database resources.
 | `frontend/src/contexts/PreferencesContext.jsx` | Theme, appearance, and user preferences |
 | `frontend/src/services/api.js` | REST requests, auth headers, and in-browser data-change events |
 | `backend/app/main.py` | FastAPI app, lifecycle, CORS, error handling, router registration |
-| `backend/app/api/endpoints.py` | Video, processing, frame, chat, note, quiz, and conversation endpoints |
-| `backend/app/api/auth.py` | Registration, login, profile, preferences, and account endpoints |
+| `backend/app/api/routers/` | Feature routers for auth, videos, YouTube, transcripts, quizzes, notes, chat, exports, and health |
+| `backend/app/api/routers/router.py` | Aggregates feature routers below the `/api` prefix |
+| `backend/app/api/endpoints.py` | Compatibility exports for code that imported the former monolithic router |
+| `backend/app/api/ownership.py` | Shared per-user video ownership check used by feature routers |
 | `backend/app/api/deps.py` | Database and current-user request dependencies |
 | `backend/app/core/config.py` | Environment-based runtime settings |
 | `backend/app/core/security.py` | Password hashing and signed JWT helpers |
@@ -171,11 +173,12 @@ dependencies as the rest of the authenticated API.
 | `StudyNote` | Generated structured note and optional frame reference |
 | `Quiz` | Question, options, correct option, explanation, and source evidence |
 
-The default database is SQLite under `backend/data/app.db`, configured with WAL
-mode and a 30-second busy timeout. `DATABASE_URL` can be set to PostgreSQL for
-deployment. SQLAlchemy models define the schema; startup code creates tables
-and applies additive compatibility migrations. There is no separate migration
-CLI in the current repository.
+The application supports SQLite only, by default at `backend/data/app.db`,
+configured with WAL mode and a 30-second busy timeout. `DATABASE_URL` may
+select a different SQLite file, but non-SQLite database URLs are rejected.
+SQLAlchemy models define the schema; startup code creates tables and applies
+additive compatibility migrations. There is no separate migration CLI in the
+current repository.
 
 By default, uploaded media and extracted frames are stored under
 `backend/data/uploads/` and `backend/data/frames/`, with user/video-specific
@@ -218,7 +221,10 @@ when the backend is running.
 All protected requests use `Authorization: Bearer <JWT>`. Video stream and
 frame-image endpoints also accept a `token` query parameter for browser media
 elements that cannot attach authorization headers; avoid exposing such URLs in
-logs or public links.
+logs or public links. The frontend routes protected API calls through a shared
+authenticated request helper. A 401 clears the invalid session and returns the
+browser to sign-in instead of continuing to retry protected requests. Session
+logout is also synchronized across browser tabs.
 
 ## 9. Configuration
 
@@ -228,7 +234,7 @@ starter subset. Common settings include:
 
 | Variable | Default / purpose |
 |---|---|
-| `DATABASE_URL` | SQLite under `backend/data/`; can point to PostgreSQL |
+| `DATABASE_URL` | SQLite under `backend/data/`; alternate SQLite file only |
 | `GROQ_API_KEY` | Enables Groq language generation |
 | `GROQ_MODEL` | Default language model (`openai/gpt-oss-120b`) |
 | `GROQ_FAST_MODEL` / `GROQ_ACCURATE_MODEL` | Task-specific model selection |
@@ -240,7 +246,7 @@ starter subset. Common settings include:
 | `LOCAL_EMBEDDING_MODEL` | Sentence Transformer model identifier |
 | `MAX_UPLOAD_SIZE_MB` | Upload limit, 100 MiB |
 | `UPLOAD_DIR` / `FRAMES_DIR` | Persistent media locations |
-| `SECRET_KEY` | HS256 JWT signing key; must be replaced for deployment |
+| `SECRET_KEY` | HS256 JWT signing key; stable development-only default, replace for deployment |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT lifetime; defaults to 1440 minutes |
 | `CORS_ORIGINS` | Allowed browser origins |
 | `STUDY_NOTES_TPM_LIMIT` and related settings | Study-note model token budgeting |
@@ -325,8 +331,10 @@ provides a production build command rather than a configured unit-test script.
   the configured signing key.
 - Protected API handlers resolve the current user and scope video access to
   that owner. Keep file storage paths and database backups private.
-- Replace the development `SECRET_KEY` with a high-entropy secret supplied
-  through the deployment environment. Do not commit `.env` or credentials.
+- The development `SECRET_KEY` is a fixed local-only fallback so restarting the
+  backend does not invalidate development sessions. Production startup rejects
+  this fallback; configure a high-entropy secret through the deployment
+  environment. Do not commit `.env` or credentials.
 - Restrict `CORS_ORIGINS` to the actual frontend origins. The code defaults
   include permissive development configuration; do not rely on that default
   for a public deployment.
