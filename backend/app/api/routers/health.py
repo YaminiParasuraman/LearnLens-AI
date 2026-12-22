@@ -78,10 +78,11 @@ async def health_alias():
 @api_router.get("/health", response_model=HealthResponse, tags=["Health"])
 async def get_health():
     """Health check endpoint displaying server and storage limits."""
+    from app.db.session import IS_SQLITE
     return HealthResponse(
         status="healthy",
         app=settings.APP_NAME,
-        database="sqlite",
+        database="sqlite" if IS_SQLITE else "postgresql",
         max_upload_size_mb=settings.MAX_UPLOAD_SIZE_MB,
         storage_path=str(settings.upload_path),
     )
