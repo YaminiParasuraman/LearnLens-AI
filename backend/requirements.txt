@@ -34,7 +34,7 @@ supabase>=2.10.0
 
 # YouTube Transcripts & Metadata
 youtube-transcript-api>=0.6.2
-yt-dlp>=2024.10.0
+yt-dlp>=2026.12.12
 groq>=0.1.0
 tiktoken>=0.8.0
 
