@@ -23,3 +23,24 @@ def test_resolve_tessdata_dir_falls_back_to_system_candidate(monkeypatch):
         monkeypatch.setattr(ocr_mod, "TESSDATA_DEFAULT", Path(tmp) / "missing")
         monkeypatch.setattr(ocr_mod, "SYSTEM_TESSDATA_CANDIDATES", (sys_td,))
         assert ocr_mod._resolve_tessdata_dir() == sys_td
+
+
+def test_extract_text_triggers_lazy_init_once_and_handles_unavailable(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        svc = ocr_mod.TesseractOCRService(tessdata_dir=Path(tmp) / "missing")
+        assert svc._initialized is False
+        calls = 0
+        orig_init = svc._init_engine
+
+        def counted_init():
+            nonlocal calls
+            calls += 1
+            return orig_init()
+
+        monkeypatch.setattr(svc, "_init_engine", counted_init)
+        frame_p = Path(tmp) / "frame.jpg"
+        frame_p.write_bytes(b"fake")
+        assert svc.extract_text_from_frame(frame_p) is None
+        assert svc.extract_text_from_frame(frame_p) is None
+        assert svc._initialized is True
+        assert calls == 1

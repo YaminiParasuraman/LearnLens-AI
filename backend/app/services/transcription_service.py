@@ -65,9 +65,25 @@ class TranscriptionService:
         """Lazy-load and cache Faster-Whisper model (CPU INT8) so it is reused across all videos."""
         if self._whisper_model is not None:
             return self._whisper_model
+
+    def unload_whisper_model(self) -> None:
+        """Release cached Faster-Whisper model weights to free RAM."""
+        import gc
+        with self._whisper_lock:
+            if self._whisper_model is not None:
+                self._whisper_model = None
+                gc.collect()
         with self._whisper_lock:
             if self._whisper_model is not None:
                 return self._whisper_model
+
+    def unload_whisper_model(self) -> None:
+        """Release cached Faster-Whisper model weights to free RAM."""
+        import gc
+        with self._whisper_lock:
+            if self._whisper_model is not None:
+                self._whisper_model = None
+                gc.collect()
             from faster_whisper import WhisperModel
             model_size = os.getenv("WHISPER_MODEL_SIZE", settings.WHISPER_MODEL_SIZE)
             device = os.getenv("WHISPER_DEVICE", settings.WHISPER_DEVICE)
@@ -83,6 +99,14 @@ class TranscriptionService:
                 cpu_threads=cpu_threads,
             )
             return self._whisper_model
+
+    def unload_whisper_model(self) -> None:
+        """Release cached Faster-Whisper model weights to free RAM."""
+        import gc
+        with self._whisper_lock:
+            if self._whisper_model is not None:
+                self._whisper_model = None
+                gc.collect()
 
     def _transcribe_with_faster_whisper(
         self,

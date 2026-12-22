@@ -23,27 +23,43 @@ from app.services.ocr_service import ocr_service
 import app.models.models  # Ensures all models are imported for table creation
 
 
+def _run_startup_init() -> None:
+    Base.metadata.create_all(bind=engine)
+    migrate_db_columns()
+    video_processor.recover_interrupted_jobs()
+    db = SessionLocal()
+    try:
+        seed_initial_data_if_empty(db)
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    import logging
     settings.validate_security()
     video_processor.start()
-    try:
-        # 1. Create tables on startup and migrate columns
-        Base.metadata.create_all(bind=engine)
-        migrate_db_columns()
+    app.state.startup_ready = False
+    app.state.startup_error = None
 
-        # 2. Recover any interrupted background video jobs
-        video_processor.recover_interrupted_jobs()
-
-        # 2. Seed initial realistic demo data if database is empty
-        db = SessionLocal()
+    async def _init_bg():
         try:
-            seed_initial_data_if_empty(db)
-        finally:
-            db.close()
+            await asyncio.to_thread(_run_startup_init)
+            app.state.startup_ready = True
+        except Exception as exc:
+            app.state.startup_error = str(exc)
+            logging.getLogger("learnlens.startup").exception("Background startup initialization failed: %s", exc)
 
+    init_task = asyncio.create_task(_init_bg())
+    try:
         yield
     finally:
+        if not init_task.done():
+            init_task.cancel()
+            try:
+                await init_task
+            except asyncio.CancelledError:
+                pass
         try:
             await asyncio.to_thread(video_processor.shutdown)
         finally:
@@ -60,6 +76,20 @@ app = FastAPI(
     debug=settings.DEBUG,
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def startup_readiness_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api") and path != "/api/health":
+        if not getattr(app.state, "startup_ready", True):
+            detail = (
+                "Service unavailable due to startup initialization failure."
+                if getattr(app.state, "startup_error", None)
+                else "Service is initializing. Please retry shortly."
+            )
+            return JSONResponse(status_code=503, content={"detail": detail})
+    return await call_next(request)
 
 # Configure CORS Middleware
 app.add_middleware(

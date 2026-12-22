@@ -33,9 +33,9 @@ class TesseractOCRService:
     def __init__(self, tessdata_dir: Optional[Path] = None):
         self.tessdata_dir = tessdata_dir or _resolve_tessdata_dir()
         self._available = False
+        self._initialized = False
         self._api = None
         self._api_lock = threading.Lock()
-        self._init_engine()
 
     def _init_engine(self):
         try:
@@ -62,6 +62,11 @@ class TesseractOCRService:
 
     @property
     def is_available(self) -> bool:
+        if not self._initialized:
+            with self._api_lock:
+                if not self._initialized:
+                    self._init_engine()
+                    self._initialized = True
         return self._available
 
     def close(self):
@@ -113,7 +118,7 @@ class TesseractOCRService:
     ) -> Optional[str]:
         """OCR the whole frame using an in-memory working copy; never alter its source."""
         path_obj = Path(frame_path)
-        if not self._available or not path_obj.is_file():
+        if not self.is_available or not path_obj.is_file():
             return None
 
         try:
