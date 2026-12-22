@@ -7,13 +7,31 @@ from typing import List, Optional, Union
 logger = logging.getLogger(__name__)
 
 TESSDATA_DEFAULT = Path(__file__).resolve().parent.parent.parent / "data" / "tessdata"
+SYSTEM_TESSDATA_CANDIDATES = (
+    Path("/usr/share/tesseract-ocr/5/tessdata"),
+    Path("/usr/share/tesseract-ocr/4.00/tessdata"),
+    Path("/usr/share/tesseract-ocr/tessdata"),
+)
+
+
+def _resolve_tessdata_dir() -> Path:
+    env_dir = os.environ.get("TESSDATA_PREFIX", "").strip()
+    candidates = []
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.append(TESSDATA_DEFAULT)
+    candidates.extend(SYSTEM_TESSDATA_CANDIDATES)
+    for candidate in candidates:
+        if (candidate / "eng.traineddata").is_file():
+            return candidate
+    return TESSDATA_DEFAULT
 
 
 class TesseractOCRService:
     """Tesseract OCR service that preserves the engine's detected text verbatim."""
 
     def __init__(self, tessdata_dir: Optional[Path] = None):
-        self.tessdata_dir = tessdata_dir or TESSDATA_DEFAULT
+        self.tessdata_dir = tessdata_dir or _resolve_tessdata_dir()
         self._available = False
         self._api = None
         self._api_lock = threading.Lock()

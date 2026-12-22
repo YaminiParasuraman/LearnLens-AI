@@ -1,11 +1,12 @@
 import uuid
 from unittest.mock import patch
-from app.db.session import SessionLocal, migrate_db_columns
-from app.models.models import User, Video, ProcessingJob
+from app.db.session import SessionLocal, engine, migrate_db_columns
+from app.models.models import Base, User, Video, ProcessingJob
 from app.services.video_processor import video_processor
 
 
 def test_recover_interrupted_jobs_requeues_processing_videos():
+    Base.metadata.create_all(bind=engine)
     migrate_db_columns()
     db = SessionLocal()
     db.query(User).filter(User.email == "recovery_test@example.com").delete()

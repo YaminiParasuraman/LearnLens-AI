@@ -8,9 +8,13 @@ from app.db.session import engine, migrate_db_columns
 from app.services.storage_service import LocalStorageService
 
 
-def test_sqlite_only_config_rejects_postgres():
+def test_database_url_supports_postgres_and_rejects_unknown_schemes():
+    assert (
+        Settings(DATABASE_URL="postgres://user:pass@localhost:5432/db", _env_file=None).sqlalchemy_database_url
+        == "postgresql://user:pass@localhost:5432/db"
+    )
     with pytest.raises(ValueError):
-        _ = Settings(DATABASE_URL="postgresql://user:pass@localhost:5432/db", _env_file=None).sqlalchemy_database_url
+        _ = Settings(DATABASE_URL="mysql://user:pass@localhost:3306/db", _env_file=None).sqlalchemy_database_url
 
 
 def test_sqlite_pragmas_foreign_keys_and_wal():
@@ -22,6 +26,9 @@ def test_sqlite_pragmas_foreign_keys_and_wal():
 
 
 def test_migrate_db_columns_is_idempotent():
+    from app.models.models import Base
+    Base.metadata.create_all(bind=engine)
+    migrate_db_columns()
     migrate_db_columns()
     migrate_db_columns()
 

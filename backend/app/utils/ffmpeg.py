@@ -201,6 +201,7 @@ def extract_frames(
                 *(["-progress", "pipe:1", "-nostats"] if progress_callback else []),
                 "-i", str(video_path),
                 "-vf", vf_filter,
+                "-pix_fmt", "yuvj420p",
                 "-q:v", "3",
                 str(frame_pattern),
             ]

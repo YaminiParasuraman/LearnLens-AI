@@ -87,3 +87,4 @@ venv/
 
 # Node modules
 node_modules/
+*.bak

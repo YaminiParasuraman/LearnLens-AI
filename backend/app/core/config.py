@@ -33,8 +33,13 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
     ]
     
-    # SQLite Database (always resolves correctly regardless of current working directory)
+    # Database (Supabase PostgreSQL in production, SQLite for local backup/dev)
     DATABASE_URL: str = f"sqlite:///{DATA_DIR.as_posix()}/app.db"
+
+    # Supabase Storage
+    SUPABASE_URL: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
+    SUPABASE_STORAGE_BUCKET: str = "learnlens-ai"
     
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
@@ -84,10 +89,14 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_url(self) -> str:
-        """Return an absolute SQLite SQLAlchemy URL and ensure its directory exists."""
+        """Return a normalized SQLAlchemy URL for PostgreSQL (Neon) or SQLite."""
         url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):
+            return "postgresql://" + url[len("postgres://"):]
+        if url.startswith("postgresql"):
+            return url
         if not url.startswith("sqlite"):
-            raise ValueError("Only SQLite DATABASE_URL is supported (e.g., sqlite:///./data/app.db).")
+            raise ValueError("DATABASE_URL must be PostgreSQL (postgresql://...) or SQLite (sqlite:///...).")
         if url.startswith("sqlite:///./"):
             rel = url[len("sqlite:///./"):]
             abs_path = (self.BASE_DIR / rel).resolve()

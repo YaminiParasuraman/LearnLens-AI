@@ -354,7 +354,13 @@ class VideoProcessorService:
             frame.timestamp = timestamp
             frame.timestamp_formatted = data["timestamp_formatted"]
             frame.filename = data["filename"]
-            frame.file_path = data["file_path"]
+            stored_frame_path = data["file_path"]
+            from app.services.supabase_storage import supabase_storage
+            if supabase_storage.is_configured and Path(stored_frame_path).is_file():
+                frame_key = f"frames/{video_id}/{data['filename']}"
+                supabase_storage.upload_file(stored_frame_path, frame_key, content_type="image/jpeg")
+                stored_frame_path = frame_key
+            frame.file_path = stored_frame_path
             if is_new or replace_existing or content_changed:
                 frame.ocr_text = None
                 frame.visual_description = None
@@ -1156,9 +1162,21 @@ class VideoProcessorService:
                     )
                 return
 
-            # ─── CASE B: Local Uploaded Video File Processing ─────────────────
+            # ─── CASE B: Local or Supabase Uploaded Video File Processing ──────
+            from contextlib import ExitStack
+            from app.services.supabase_storage import supabase_storage
+
+            _temp_stack = ExitStack()
             video_path = Path(video.file_path)
+            if not video_path.is_file() and supabase_storage.is_configured:
+                video_path = _temp_stack.enter_context(
+                    supabase_storage.temporary_local_file(
+                        video.file_path,
+                        suffix=video_path.suffix or ".mp4",
+                    )
+                )
             if not video_path.is_file() or video_path.stat().st_size == 0:
+                _temp_stack.close()
                 raise FileNotFoundError(f"Source video file not found at {video_path}")
 
             video_ready = True

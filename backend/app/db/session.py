@@ -3,35 +3,47 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 
 db_url = settings.sqlalchemy_database_url
+IS_SQLITE = db_url.startswith("sqlite")
 
-# SQLite connection configuration for multi-threaded FastAPI access
-engine = create_engine(
-    db_url,
-    connect_args={
-        "check_same_thread": False,
-        "timeout": 30.0,  # Wait up to 30s instead of failing with 'database is locked'
-    },
-    echo=False,
-)
+if IS_SQLITE:
+    engine = create_engine(
+        db_url,
+        connect_args={
+            "check_same_thread": False,
+            "timeout": 30.0,
+        },
+        echo=False,
+    )
 
-
-@event.listens_for(engine, "connect")
-def set_sqlite_pragma(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    # Enforce foreign-key constraints, WAL mode, and busy timeout
-    cursor.execute("PRAGMA foreign_keys=ON;")
-    cursor.execute("PRAGMA journal_mode=WAL;")
-    cursor.execute("PRAGMA synchronous=NORMAL;")
-    cursor.execute("PRAGMA busy_timeout=30000;")
-    cursor.close()
+    @event.listens_for(engine, "connect")
+    def set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON;")
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA busy_timeout=30000;")
+        cursor.close()
+else:
+    pg_connect_args = {}
+    if "sslmode=" not in db_url:
+        pg_connect_args["sslmode"] = "require"
+    engine = create_engine(
+        db_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        pool_recycle=300,
+        connect_args=pg_connect_args,
+        echo=False,
+    )
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def migrate_db_columns():
-    """Ensure newly added columns exist in SQLite database without losing data."""
-    if False:
+    """Ensure newly added columns exist in PostgreSQL or SQLite without losing data."""
+    if not IS_SQLITE:
         from sqlalchemy import text
         with engine.begin() as conn:
             conn.execute(text(

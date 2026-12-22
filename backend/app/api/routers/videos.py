@@ -65,6 +65,13 @@ async def get_frame_image(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frame not found")
     image_path = _resolve_frame_image_path(frame, video)
     if image_path is None:
+        from fastapi.responses import RedirectResponse
+        from app.services.supabase_storage import supabase_storage
+
+        if supabase_storage.is_configured and frame.file_path:
+            signed_url = supabase_storage.create_signed_url(frame.file_path, expires_in=3600)
+            if signed_url:
+                return RedirectResponse(url=signed_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
         logger.warning(
             "Frame image file missing video_id=%s frame_id=%s stored_path_is_set=%s",
             video.id,
@@ -226,11 +233,23 @@ async def upload_video(
 
     title = Path(file.filename or "Untitled").stem.replace("_", " ").replace("-", " ").title()
 
+    from app.services.supabase_storage import supabase_storage
+
+    stored_file_path = str(dest)
+    if supabase_storage.is_configured:
+        object_key = f"uploads/{dest.name}"
+        supabase_storage.upload_file(dest, object_key, content_type=file.content_type or "video/mp4")
+        stored_file_path = object_key
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     video = Video(
         owner_user_id=current_user.id,
         title=title,
         filename=safe_name,
-        file_path=str(dest),
+        file_path=stored_file_path,
         file_size=file_size,
         mime_type=file.content_type or "video/mp4",
         duration=None,
@@ -256,6 +275,15 @@ async def delete_video(
 ):
     """Delete a video and all its associated data (transcripts, notes, quizzes, frames, conversations, chunks, jobs)."""
     video = get_user_video_or_404(video_id, current_user, db)
+
+    from app.services.supabase_storage import supabase_storage
+    if supabase_storage.is_configured:
+        frame_rows = db.query(VideoFrame).filter(VideoFrame.video_id == video_id).all()
+        for fr in frame_rows:
+            if fr.file_path and not Path(fr.file_path).is_file():
+                supabase_storage.delete_file(fr.file_path)
+        if video.file_path and not Path(video.file_path).is_file() and not video.file_path.startswith(("http://", "https://")):
+            supabase_storage.delete_file(video.file_path)
 
     # Delete conversation messages first (child of conversations)
     conv_ids = [c.id for c in db.query(Conversation.id).filter(Conversation.video_id == video_id).all()]
@@ -550,7 +578,14 @@ async def stream_video(
 
     video_path = Path(video.file_path)
     if not video_path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file not found on disk.")
+        from fastapi.responses import RedirectResponse
+        from app.services.supabase_storage import supabase_storage
+
+        if supabase_storage.is_configured:
+            signed_url = supabase_storage.create_signed_url(video.file_path, expires_in=3600)
+            if signed_url:
+                return RedirectResponse(url=signed_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file not found.")
 
     return FileResponse(
         str(video_path),
