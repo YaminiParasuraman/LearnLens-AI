@@ -43,12 +43,15 @@ async def lifespan(app: FastAPI):
     app.state.startup_error = None
 
     async def _init_bg():
+        startup_logger = logging.getLogger("learnlens.startup")
+        startup_logger.info("Background startup initialization started.")
         try:
             await asyncio.to_thread(_run_startup_init)
             app.state.startup_ready = True
+            startup_logger.info("Background startup initialization completed.")
         except Exception as exc:
             app.state.startup_error = str(exc)
-            logging.getLogger("learnlens.startup").exception("Background startup initialization failed: %s", exc)
+            startup_logger.exception("Background startup initialization failed: %s", exc)
 
     init_task = asyncio.create_task(_init_bg())
     try:
@@ -83,9 +86,16 @@ async def startup_readiness_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api") and path != "/api/health":
         if not getattr(app.state, "startup_ready", True):
+            import logging
+            err = getattr(app.state, "startup_error", None)
+            logging.getLogger("learnlens.startup").warning(
+                "Returning 503 for %s (startup_ready=False, has_error=%s)",
+                path,
+                bool(err),
+            )
             detail = (
                 "Service unavailable due to startup initialization failure."
-                if getattr(app.state, "startup_error", None)
+                if err
                 else "Service is initializing. Please retry shortly."
             )
             return JSONResponse(status_code=503, content={"detail": detail})
