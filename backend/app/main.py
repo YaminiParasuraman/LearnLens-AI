@@ -102,9 +102,13 @@ async def startup_readiness_middleware(request: Request, call_next):
     return await call_next(request)
 
 # Configure CORS Middleware
+_cors_origins = list(dict.fromkeys([
+    *settings.CORS_ORIGINS,
+    "https://learninglens-beige.vercel.app",
+]))
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
