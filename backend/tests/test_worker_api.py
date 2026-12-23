@@ -160,3 +160,40 @@ def test_fail_and_lease_expiry_requeue(monkeypatch):
     r3 = client.post("/api/worker/jobs/claim", json={"worker_id": "worker-3"}, headers=headers)
     assert r3.status_code == 200
     assert r3.json()["job"]["job_id"] == job_id
+
+
+def test_complete_uploads_frame_bytes_to_supabase_when_configured(monkeypatch):
+    import base64
+    app.state.startup_ready = True
+    app.state.startup_error = None
+    monkeypatch.setattr(settings, "WORKER_API_TOKEN", "super-secret-token")
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer super-secret-token"}
+
+    video_id, job_id = _create_youtube_job()
+    r1 = client.post("/api/worker/jobs/claim", json={"worker_id": "worker-sb"}, headers=headers)
+    assert r1.status_code == 200
+
+    b64_img = base64.b64encode(b"fake-jpeg-data").decode("ascii")
+    with patch("app.api.routers.worker.supabase_storage") as mock_storage, \
+         patch("app.api.routers.worker.rag_service.index_video_transcripts"), \
+         patch("app.api.routers.worker.rag_service.index_video_frames"):
+        mock_storage.is_configured = True
+        r_done = client.post(
+            f"/api/worker/jobs/{job_id}/complete",
+            json={
+                "worker_id": "worker-sb",
+                "segments": [{"start_time": 0.0, "end_time": 2.0, "text": "Hi"}],
+                "frames": [
+                    {"frame_number": 1, "timestamp_seconds": 0.0, "filename": "frame_0001.jpg", "image_base64": b64_img}
+                ],
+            },
+            headers=headers,
+        )
+
+    assert r_done.status_code == 200
+    mock_storage.upload_file.assert_called_once_with(
+        b"fake-jpeg-data",
+        f"frames/{video_id}/frame_0001.jpg",
+        content_type="image/jpeg",
+    )

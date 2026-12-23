@@ -162,14 +162,15 @@ def heartbeat_youtube_job(
 ):
     job = _get_owned_processing_job(db, job_id, payload.worker_id)
     now = datetime.utcnow()
+    lease_expires_at = now + timedelta(seconds=settings.WORKER_LEASE_SECONDS)
     job.last_heartbeat_at = now
-    job.lease_expires_at = now + timedelta(seconds=settings.WORKER_LEASE_SECONDS)
+    job.lease_expires_at = lease_expires_at
     if payload.progress_percent is not None:
         job.progress_percent = payload.progress_percent
     if payload.current_stage is not None:
         job.current_stage = payload.current_stage
     db.commit()
-    return {"status": "ok", "lease_expires_at": job.lease_expires_at.isoformat()}
+    return {"status": "ok", "lease_expires_at": lease_expires_at.isoformat() if lease_expires_at else None}
 
 
 @router.post("/jobs/{job_id}/complete")
@@ -212,8 +213,8 @@ def complete_youtube_job(
         stored_path = frame.storage_key or f"frames/{video.id}/{safe_name}"
         if frame.image_base64:
             raw_bytes = base64.b64decode(frame.image_base64)
-            if supabase_storage.is_enabled():
-                supabase_storage.upload_bytes(stored_path, raw_bytes, content_type="image/jpeg")
+            if supabase_storage.is_configured:
+                supabase_storage.upload_file(raw_bytes, stored_path, content_type="image/jpeg")
             else:
                 local_dir = os.path.join(settings.FRAMES_DIR, str(video.id))
                 os.makedirs(local_dir, exist_ok=True)

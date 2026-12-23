@@ -182,7 +182,7 @@ def extract_frames(
     ):
         raise FrameExtractionError("Video duration must be a positive number.")
     expected_frame_count = (
-        math.ceil(duration / interval_seconds)
+        max(1, math.floor(duration / interval_seconds))
         if duration is not None and duration > 0
         else None
     )

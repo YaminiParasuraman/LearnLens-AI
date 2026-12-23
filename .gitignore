@@ -91,3 +91,6 @@ node_modules/
 
 # YouTube cookies
 www.youtube.com_cookies.txt
+
+# Local YouTube worker config
+.env.worker
