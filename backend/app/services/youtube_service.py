@@ -201,11 +201,18 @@ def fetch_youtube_captions(video_id: str) -> Optional[List[Dict[str, Any]]]:
                 "source_type": "youtube_captions"
             })
 
-        logger.info(f"Successfully extracted {len(segments)} caption segments for YouTube video {video_id}")
+        logger.info(f"Transcript API successfully retrieved {len(segments)} English caption segments for {video_id}")
         return segments if segments else None
 
     except Exception as e:
-        logger.info(f"youtube-transcript-api check for {video_id}: {e}")
+        err_name = type(e).__name__
+        err_lower = str(e).lower()
+        if err_name in ("TranscriptsDisabled", "NoTranscriptFound", "VideoUnavailable") or "disabled" in err_lower or "no transcript" in err_lower:
+            logger.info(f"Captions unavailable or disabled for YouTube video {video_id} ({err_name})")
+        elif err_name in ("RequestBlocked", "IpBlocked") or "blocked" in err_lower or "429" in err_lower or "too many requests" in err_lower:
+            logger.warning(f"YouTube blocked transcript API request for {video_id} ({err_name})")
+        else:
+            logger.warning(f"Transcript API error for {video_id} ({err_name}): {e}")
         return None
 
 

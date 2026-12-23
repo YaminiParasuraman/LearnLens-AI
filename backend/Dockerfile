@@ -8,8 +8,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system dependencies for FFmpeg, FFprobe, Tesseract OCR (eng), and tesserocr
+# Install system dependencies for FFmpeg, FFprobe, Tesseract OCR (eng), tesserocr, and Deno
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    unzip \
     ffmpeg \
     tesseract-ocr \
     tesseract-ocr-eng \
@@ -17,6 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libleptonica-dev \
     pkg-config \
     build-essential \
+    && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
+    && deno --version \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies with layer caching

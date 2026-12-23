@@ -161,3 +161,28 @@ def test_fetch_youtube_captions_unavailable_returns_none():
 
     with patch.object(youtube_service, "YouTubeTranscriptApi", return_value=FakeYTT()):
         assert youtube_service.fetch_youtube_captions("dQw4w9WgXcQ") is None
+
+
+def test_fetch_youtube_captions_logs_blocked_and_disabled(caplog):
+    class RequestBlocked(Exception):
+        pass
+
+    class TranscriptsDisabled(Exception):
+        pass
+
+    class BlockedYTT:
+        def fetch(self, video_id, languages=None):
+            raise RequestBlocked("YouTube is blocking requests from your IP")
+
+    class DisabledYTT:
+        def fetch(self, video_id, languages=None):
+            raise TranscriptsDisabled("Subtitles are disabled")
+
+    with caplog.at_level("INFO"):
+        with patch.object(youtube_service, "YouTubeTranscriptApi", return_value=BlockedYTT()):
+            assert youtube_service.fetch_youtube_captions("Js05B8Z1ivE") is None
+        with patch.object(youtube_service, "YouTubeTranscriptApi", return_value=DisabledYTT()):
+            assert youtube_service.fetch_youtube_captions("Js05B8Z1ivE") is None
+
+    assert "YouTube blocked transcript API request for Js05B8Z1ivE" in caplog.text
+    assert "Captions unavailable or disabled for YouTube video Js05B8Z1ivE" in caplog.text
