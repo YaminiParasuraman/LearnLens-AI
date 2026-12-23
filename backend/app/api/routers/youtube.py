@@ -43,7 +43,21 @@ async def add_youtube_video(
     db.commit()
     db.refresh(video)
 
-    # Start background processing
-    video_processor.process_video_task(video.id, frame_interval=request.frame_interval or 10)
+    from app.core.config import settings
+    if settings.USE_REMOTE_YOUTUBE_WORKER:
+        from app.models.models import ProcessingJob
+        job = ProcessingJob(
+            video_id=video.id,
+            user_id=current_user.id,
+            status="queued",
+            current_stage="Waiting for local YouTube worker",
+            progress_percent=0,
+        )
+        video.status = "Processing"
+        db.add(job)
+        db.commit()
+    else:
+        # Start background processing on Render
+        video_processor.process_video_task(video.id, frame_interval=request.frame_interval or 10)
 
     return video

@@ -77,6 +77,14 @@ def migrate_db_columns():
                 "ALTER TABLE processing_jobs "
                 "ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0"
             ))
+            conn.execute(text(
+                "ALTER TABLE processing_jobs "
+                "ADD COLUMN IF NOT EXISTS worker_id VARCHAR(120)"
+            ))
+            conn.execute(text(
+                "ALTER TABLE processing_jobs "
+                "ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMP"
+            ))
             video_columns = {
                 row[0]
                 for row in conn.execute(text(

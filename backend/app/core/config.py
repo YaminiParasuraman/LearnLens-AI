@@ -44,6 +44,11 @@ class Settings(BaseSettings):
 
     # YouTube cookies (Netscape format) for yt-dlp in cloud environments
     YOUTUBE_COOKIES: str = ""
+
+    # Remote local YouTube worker configuration
+    WORKER_API_TOKEN: str = ""
+    USE_REMOTE_YOUTUBE_WORKER: bool = False
+    WORKER_LEASE_SECONDS: int = 300
     
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"

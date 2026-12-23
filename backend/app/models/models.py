@@ -201,6 +201,8 @@ class ProcessingJob(Base):
     error_message = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0, nullable=False)
     max_retries = Column(Integer, default=3, nullable=False)
+    worker_id = Column(String(120), nullable=True, index=True)
+    lease_expires_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     video = relationship("Video", back_populates="processing_jobs")

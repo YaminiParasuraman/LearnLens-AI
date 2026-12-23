@@ -1,5 +1,6 @@
+import hmac
 from typing import Generator, Optional
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import Depends, Header, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
@@ -121,3 +122,31 @@ def get_current_user_optional(
         return db.query(User).filter(User.id == int(user_id)).first()
     except Exception:
         return None
+
+
+def verify_worker_token(
+    authorization: Optional[str] = Header(None),
+    x_worker_token: Optional[str] = Header(None),
+) -> str:
+    """Authenticate local worker requests using constant-time token comparison."""
+    from app.core.config import settings
+
+    expected = (settings.WORKER_API_TOKEN or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Worker authentication is not configured.",
+        )
+
+    provided = ""
+    if x_worker_token:
+        provided = x_worker_token.strip()
+    elif authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid worker token.",
+        )
+    return provided
