@@ -91,6 +91,7 @@ def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
+                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 return {
@@ -205,6 +206,7 @@ def download_youtube_audio(url: str, output_path: str) -> bool:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
+                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
                 return True
@@ -235,6 +237,7 @@ def download_youtube_video(url: str, output_path: str) -> bool:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
+                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
                 return True
