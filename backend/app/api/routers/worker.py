@@ -128,6 +128,7 @@ def claim_youtube_job(
     job.lease_expires_at = now + timedelta(seconds=settings.WORKER_LEASE_SECONDS)
     job.current_stage = "Claimed by local YouTube worker"
     video.status = "Processing"
+    video.error_message = None
     db.commit()
     db.refresh(job)
 
@@ -245,6 +246,9 @@ def complete_youtube_job(
         rag_service.index_video_frames(video.id, db)
 
     video.status = "Completed"
+    video.error_message = None
+    video.transcript_error = None
+    video.frames_error = None
     job.status = "completed"
     job.progress_percent = 100
     job.current_stage = "Completed"
