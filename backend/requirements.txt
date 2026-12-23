@@ -8,8 +8,7 @@ python-multipart>=0.0.9
 imageio-ffmpeg>=0.5.1
 
 # Local embeddings
-sentence-transformers>=5.0.0
-faster-whisper>=1.0.0
+fastembed>=0.8.0
 
 # Authentication
 passlib[bcrypt]>=1.7.4

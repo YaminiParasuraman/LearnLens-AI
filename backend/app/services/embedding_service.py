@@ -28,25 +28,14 @@ class LocalEmbeddingService:
             return self._model
         with self._model_lock:
             if self._model is None:
-                from sentence_transformers import SentenceTransformer
+                from app.services.onnx_model import load_model
 
-                self._model = SentenceTransformer(
-                    EMBEDDING_MODEL,
-                    device="cpu",
-                    local_files_only=True,
-                )
-                dimension = self._model.get_sentence_embedding_dimension()
-                if dimension != EMBEDDING_DIMENSION:
-                    self._model = None
-                    raise RuntimeError(
-                        f"Embedding model {EMBEDDING_MODEL} produced an unexpected "
-                        f"dimension: {dimension}."
-                    )
+                self._model = load_model()
                 logger.info(
                     "Loaded local embedding model=%s version=%s dimensions=%s",
                     EMBEDDING_MODEL,
                     EMBEDDING_VERSION,
-                    dimension,
+                    EMBEDDING_DIMENSION,
                 )
         return self._model
 
@@ -66,13 +55,7 @@ class LocalEmbeddingService:
         missing = [text for text in unique_texts if text not in embeddings_by_text]
         if missing:
             model = self._get_model()
-            vectors = model.encode(
-                missing,
-                batch_size=max(1, int(settings.EMBEDDING_BATCH_SIZE)),
-                convert_to_numpy=True,
-                normalize_embeddings=True,
-                show_progress_bar=False,
-            )
+            vectors = list(model.embed(missing, batch_size=8))
             for text, vector in zip(missing, vectors):
                 values = [float(value) for value in vector]
                 if len(values) != EMBEDDING_DIMENSION or not all(

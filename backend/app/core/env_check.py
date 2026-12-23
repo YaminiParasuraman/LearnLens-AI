@@ -18,7 +18,7 @@ def check_env() -> int:
     warnings = []
 
     # 1. Required Python packages
-    for pkg in ("fastapi", "sqlalchemy", "uvicorn", "faster_whisper", "sentence_transformers", "groq"):
+    for pkg in ("fastapi", "sqlalchemy", "uvicorn", "fastembed", "groq"):
         try:
             importlib.import_module(pkg)
         except Exception as exc:

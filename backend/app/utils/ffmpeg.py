@@ -199,6 +199,7 @@ def extract_frames(
                 ffmpeg_bin,
                 "-y",
                 *(["-progress", "pipe:1", "-nostats"] if progress_callback else []),
+                "-threads", "1", "-filter_threads", "1",
                 "-i", str(video_path),
                 "-vf", vf_filter,
                 "-pix_fmt", "yuvj420p",

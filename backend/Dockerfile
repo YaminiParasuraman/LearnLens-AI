@@ -2,7 +2,9 @@ FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    FASTEMBED_CACHE_PATH=/app/models \
+    MALLOC_ARENA_MAX=2
 
 WORKDIR /app
 
@@ -20,6 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Python dependencies with layer caching
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
+
+# Download the embedding model into the image
+COPY app/services/onnx_model.py /tmp/onnx_model.py
+RUN python /tmp/onnx_model.py
 
 # Copy backend application code
 COPY app ./app

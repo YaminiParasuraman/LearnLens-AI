@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     STUDY_NOTES_OUTPUT_TOKEN_RESERVE: int = 1200
 
     # Local Faster-Whisper STT (CPU INT8 for 8 GB RAM)
-    USE_LOCAL_FASTER_WHISPER: bool = True
+    USE_LOCAL_FASTER_WHISPER: bool = False
     WHISPER_MODEL_SIZE: str = "base"
     WHISPER_DEVICE: str = "cpu"
     WHISPER_COMPUTE_TYPE: str = "int8"
@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     # Embedding & RAG Indexing
     EMBEDDING_BATCH_SIZE: int = 32
     LOCAL_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    LOCAL_EMBEDDING_VERSION: str = "1"
+    LOCAL_EMBEDDING_VERSION: str = "2"
     
     # JWT Authentication (must be set via SECRET_KEY env var in production)
     SECRET_KEY: str = "learnlens-development-only-secret-key-not-for-production"

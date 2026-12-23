@@ -1,4 +1,5 @@
 import json
+import secrets
 import logging
 import subprocess
 from pathlib import Path
@@ -68,7 +69,7 @@ def seed_initial_data_if_empty(db: Session):
         demo_user = User(
             full_name="Alex Mercer",
             email="student@learnlens.ai",
-            hashed_password=hash_password("password123"),
+            hashed_password=hash_password(secrets.token_urlsafe(24)),
             is_active=1
         )
         db.add(demo_user)
