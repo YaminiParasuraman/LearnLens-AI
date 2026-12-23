@@ -128,3 +128,36 @@ def test_classify_ytdlp_error():
     assert "cookies" in youtube_service._classify_ytdlp_error("cookie file is invalid", "Audio").lower()
     assert "FFmpeg" in youtube_service._classify_ytdlp_error("ffmpeg exited with code 1", "Audio")
     assert "timeout" in youtube_service._classify_ytdlp_error("The read operation timed out", "Video").lower()
+
+
+def test_fetch_youtube_captions_success():
+    class FakeSnippet:
+        def __init__(self, text, start, duration):
+            self.text = text
+            self.start = start
+            self.duration = duration
+
+    class FakeYTT:
+        def fetch(self, video_id, languages=None):
+            assert video_id == "dQw4w9WgXcQ"
+            assert languages == ["en"]
+            return [FakeSnippet("Hello world", 0.5, 2.5)]
+
+    with patch.object(youtube_service, "YouTubeTranscriptApi", return_value=FakeYTT()):
+        segments = youtube_service.fetch_youtube_captions("dQw4w9WgXcQ")
+
+    assert segments is not None
+    assert len(segments) == 1
+    assert segments[0]["text"] == "Hello world"
+    assert segments[0]["start_time"] == 0.5
+    assert segments[0]["end_time"] == 3.0
+    assert segments[0]["source_type"] == "youtube_captions"
+
+
+def test_fetch_youtube_captions_unavailable_returns_none():
+    class FakeYTT:
+        def fetch(self, video_id, languages=None):
+            raise RuntimeError("TranscriptsDisabled")
+
+    with patch.object(youtube_service, "YouTubeTranscriptApi", return_value=FakeYTT()):
+        assert youtube_service.fetch_youtube_captions("dQw4w9WgXcQ") is None

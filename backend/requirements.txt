@@ -32,9 +32,10 @@ psycopg2-binary>=2.9.9
 supabase>=2.10.0
 
 # YouTube Transcripts & Metadata
-youtube-transcript-api>=0.6.2
 yt-dlp[default]>=2026.12.12
 groq>=0.1.0
 tiktoken>=0.8.0
 
 psycopg[binary]==3.3.10
+
+youtube-transcript-api==1.2.5

@@ -167,39 +167,14 @@ def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
 
 def fetch_youtube_captions(video_id: str) -> Optional[List[Dict[str, Any]]]:
     """
-    Attempts to extract official human or auto-generated captions via youtube-transcript-api.
+    Attempts to extract English captions via YouTubeTranscriptApi().fetch(video_id, languages=["en"]).
     Returns structured list of segments: start_time, end_time, text, segment_id, source_type='youtube_captions'.
     """
     try:
         ytt = YouTubeTranscriptApi()
-        transcript_list = ytt.list(video_id)
-        
-        # Priority 1: Manually created English or native transcript
-        selected_transcript = None
-        try:
-            selected_transcript = transcript_list.find_manually_created_transcript(['en', 'en-US', 'en-GB'])
-        except Exception:
-            pass
-
-        # Priority 2: Auto-generated English transcript
-        if not selected_transcript:
-            try:
-                selected_transcript = transcript_list.find_generated_transcript(['en', 'en-US', 'en-GB'])
-            except Exception:
-                pass
-
-        # Priority 3: Any available transcript (first available)
-        if not selected_transcript:
-            for t in transcript_list:
-                selected_transcript = t
-                break
-
-        if not selected_transcript:
-            logger.info(f"No caption track found for YouTube video {video_id}")
-            return None
-
-        raw_snippets = selected_transcript.fetch()
+        raw_snippets = ytt.fetch(video_id, languages=["en"])
         if not raw_snippets:
+            logger.info(f"No English captions returned for YouTube video {video_id}")
             return None
 
         # Format into clean chronological segments
