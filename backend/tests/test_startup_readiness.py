@@ -53,3 +53,18 @@ def test_cors_headers_present_on_preflight_and_503():
     r_503 = client.post("/api/auth/login", headers={"Origin": origin})
     assert r_503.status_code == 503
     assert r_503.headers.get("access-control-allow-origin") == origin
+
+
+def test_lifespan_executes_background_startup_init(monkeypatch):
+    import time
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "SECRET_KEY", "test-production-secret-key-at-least-32-chars")
+    with TestClient(app) as client:
+        for _ in range(30):
+            if getattr(app.state, "startup_ready", False):
+                break
+            time.sleep(0.1)
+        assert app.state.startup_ready is True
+        assert app.state.startup_error is None
+        assert client.get("/api/health").status_code == 200

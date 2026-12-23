@@ -24,36 +24,49 @@ import app.models.models  # Ensures all models are imported for table creation
 
 
 def _run_startup_init() -> None:
+    import logging
+    startup_logger = logging.getLogger("uvicorn.error")
+    startup_logger.info("Background initialization function entered.")
+    startup_logger.info("Database initialization started.")
     Base.metadata.create_all(bind=engine)
     migrate_db_columns()
+    startup_logger.info("Database initialization completed.")
     video_processor.recover_interrupted_jobs()
-    db = SessionLocal()
-    try:
-        seed_initial_data_if_empty(db)
-    finally:
-        db.close()
+    startup_logger.info("Job recovery completed.")
+    if settings.ENVIRONMENT != "production":
+        db = SessionLocal()
+        try:
+            seed_initial_data_if_empty(db)
+            startup_logger.info("Initial data seeding completed.")
+        finally:
+            db.close()
+    else:
+        startup_logger.info("Skipping initial data seeding in production.")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import logging
+    startup_logger = logging.getLogger("uvicorn.error")
+    startup_logger.info("Lifespan entered.")
     settings.validate_security()
     video_processor.start()
     app.state.startup_ready = False
     app.state.startup_error = None
 
     async def _init_bg():
-        startup_logger = logging.getLogger("learnlens.startup")
         startup_logger.info("Background startup initialization started.")
         try:
             await asyncio.to_thread(_run_startup_init)
             app.state.startup_ready = True
+            startup_logger.info("Startup readiness changed to true.")
             startup_logger.info("Background startup initialization completed.")
         except Exception as exc:
             app.state.startup_error = str(exc)
             startup_logger.exception("Background startup initialization failed: %s", exc)
 
     init_task = asyncio.create_task(_init_bg())
+    startup_logger.info("Background task created.")
     try:
         yield
     finally:
