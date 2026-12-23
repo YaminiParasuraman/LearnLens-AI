@@ -46,7 +46,8 @@ def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
         'quiet': True,
         'no_warnings': True,
         'skip_download': True,
-        'extract_flat': False
+        'extract_flat': False,
+        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -157,6 +158,7 @@ def download_youtube_audio(url: str, output_path: str) -> bool:
         }],
         'quiet': True,
         'no_warnings': True,
+        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -183,6 +185,7 @@ def download_youtube_video(url: str, output_path: str) -> bool:
         'quiet': True,
         'no_warnings': True,
         'socket_timeout': 30,
+        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
