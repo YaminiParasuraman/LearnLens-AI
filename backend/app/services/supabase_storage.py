@@ -63,6 +63,22 @@ class SupabaseStorageService:
             )
         return object_path
 
+    def upload_bytes(
+        self,
+        data: bytes,
+        object_path: str,
+        content_type: Optional[str] = None,
+    ) -> str:
+        file_options = {"upsert": "true"}
+        if content_type:
+            file_options["content-type"] = content_type
+        self._bucket().upload(
+            path=object_path,
+            file=data,
+            file_options=file_options,
+        )
+        return object_path
+
     def get_file_bytes(self, object_path: str) -> bytes:
         return self._bucket().download(object_path)
 

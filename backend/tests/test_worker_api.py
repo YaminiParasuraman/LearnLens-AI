@@ -192,7 +192,7 @@ def test_complete_uploads_frame_bytes_to_supabase_when_configured(monkeypatch):
         )
 
     assert r_done.status_code == 200
-    mock_storage.upload_file.assert_called_once_with(
+    mock_storage.upload_bytes.assert_called_once_with(
         b"fake-jpeg-data",
         f"frames/{video_id}/frame_0001.jpg",
         content_type="image/jpeg",

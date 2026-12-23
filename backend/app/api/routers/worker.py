@@ -214,7 +214,7 @@ def complete_youtube_job(
         if frame.image_base64:
             raw_bytes = base64.b64decode(frame.image_base64)
             if supabase_storage.is_configured:
-                supabase_storage.upload_file(raw_bytes, stored_path, content_type="image/jpeg")
+                supabase_storage.upload_bytes(raw_bytes, stored_path, content_type="image/jpeg")
             else:
                 local_dir = os.path.join(settings.FRAMES_DIR, str(video.id))
                 os.makedirs(local_dir, exist_ok=True)
