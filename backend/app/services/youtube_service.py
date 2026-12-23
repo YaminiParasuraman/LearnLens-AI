@@ -1,10 +1,39 @@
+import contextlib
+import os
 import re
 import logging
+import tempfile
 from typing import Optional, Dict, Any, List
 from youtube_transcript_api import YouTubeTranscriptApi
 import yt_dlp
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def _youtube_cookiefile():
+    """Write YOUTUBE_COOKIES to a temporary Netscape cookie file for yt-dlp, if configured."""
+    cookies = (settings.YOUTUBE_COOKIES or "").strip()
+    if not cookies:
+        yield None
+        return
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp.write(cookies)
+            tmp_path = tmp.name
+        yield tmp_path
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 def extract_youtube_video_id(url: str) -> Optional[str]:
     """
@@ -50,15 +79,18 @@ def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
         'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            return {
-                "title": info.get("title") or "YouTube Lecture",
-                "duration": float(info.get("duration") or 0.0),
-                "thumbnail": info.get("thumbnail"),
-                "uploader": info.get("uploader"),
-                "is_live": info.get("is_live", False)
-            }
+        with _youtube_cookiefile() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                return {
+                    "title": info.get("title") or "YouTube Lecture",
+                    "duration": float(info.get("duration") or 0.0),
+                    "thumbnail": info.get("thumbnail"),
+                    "uploader": info.get("uploader"),
+                    "is_live": info.get("is_live", False)
+                }
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp metadata extraction error for {url}: {err_msg}")
@@ -161,9 +193,12 @@ def download_youtube_audio(url: str, output_path: str) -> bool:
         'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
-            return True
+        with _youtube_cookiefile() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([url])
+                return True
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp audio download failed for {url}: {err_msg}")
@@ -188,9 +223,12 @@ def download_youtube_video(url: str, output_path: str) -> bool:
         'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
-            return True
+        with _youtube_cookiefile() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([url])
+                return True
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp video download failed for {url}: {err_msg}")

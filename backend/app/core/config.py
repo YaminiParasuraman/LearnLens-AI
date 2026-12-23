@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
     SUPABASE_STORAGE_BUCKET: str = "learnlens-ai"
+
+    # YouTube cookies (Netscape format) for yt-dlp in cloud environments
+    YOUTUBE_COOKIES: str = ""
     
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
