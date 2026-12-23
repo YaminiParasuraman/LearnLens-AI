@@ -71,16 +71,26 @@ def _youtube_cookiefile():
 def _classify_ytdlp_error(err_msg: str, context: str) -> Optional[str]:
     """Return a safe, user-friendly error message for known yt-dlp failures."""
     lower = err_msg.lower()
+    if "no player url available" in lower:
+        return f"{context}: YouTube player URL extraction failed. Ensure yt-dlp is up to date."
     if "not a bot" in lower or "sign in to confirm" in lower:
         return f"{context}: YouTube bot verification triggered. Refresh YOUTUBE_COOKIES."
     if "http error 403" in lower or "403 forbidden" in lower:
         return f"{context}: YouTube returned HTTP 403 Forbidden."
+    if "cookie" in lower and ("invalid" in lower or "expired" in lower or "netscape" in lower):
+        return f"{context}: YouTube cookies are invalid or expired."
     if "private video" in lower:
         return f"{context}: This YouTube video is private. Access is restricted."
     if "sign in to confirm your age" in lower or "login" in lower:
         return f"{context}: This YouTube video has age or login restrictions."
     if "video unavailable" in lower:
         return f"{context}: Video is unavailable or has been removed."
+    if "requested format is not available" in lower or "no video formats" in lower or "no audio formats" in lower:
+        return f"{context}: No compatible media format available."
+    if "timed out" in lower or "timeout" in lower:
+        return f"{context}: Network timeout while contacting YouTube."
+    if "ffmpeg" in lower or "ffprobe" in lower:
+        return f"{context}: FFmpeg processing failed."
     if "drm" in lower:
         return f"{context}: Video is DRM-protected and cannot be accessed."
     return None
@@ -126,13 +136,11 @@ def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
         'no_warnings': True,
         'skip_download': True,
         'extract_flat': False,
-        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
-                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 return {
@@ -241,16 +249,20 @@ def download_youtube_audio(url: str, output_path: str) -> bool:
         }],
         'quiet': True,
         'no_warnings': True,
-        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
-                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
-                return True
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    return True
+                wav_path = f"{output_path}.wav"
+                if os.path.exists(wav_path) and os.path.getsize(wav_path) > 0:
+                    return True
+                logger.warning(f"yt-dlp audio download produced empty or missing file for {url}")
+                return False
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp audio download failed for {url}: {err_msg}")
@@ -273,16 +285,17 @@ def download_youtube_video(url: str, output_path: str) -> bool:
         'quiet': True,
         'no_warnings': True,
         'socket_timeout': 30,
-        'extractor_args': {'youtube': {'player_client': ['android', 'tv_embedded', 'web']}},
     }
     try:
         with _youtube_cookiefile() as cookiefile:
             if cookiefile:
                 ydl_opts['cookiefile'] = cookiefile
-                ydl_opts['extractor_args'] = {'youtube': {'player_client': ['web']}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
-                return True
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    return True
+                logger.warning(f"yt-dlp video download produced empty or missing file for {url}")
+                return False
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp video download failed for {url}: {err_msg}")

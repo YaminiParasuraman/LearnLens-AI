@@ -1,5 +1,5 @@
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from app.services import youtube_service
 
@@ -53,12 +53,13 @@ def test_youtube_cookiefile_invalid_format_ignored(monkeypatch):
         assert cookiefile is None
 
 
-def test_download_audio_and_video_receive_cookiefile(monkeypatch):
+def test_metadata_audio_and_video_use_cookies_without_forced_player_client(monkeypatch, tmp_path):
     monkeypatch.setattr(youtube_service.settings, "YOUTUBE_COOKIES", VALID_NETSCAPE_COOKIES)
     captured_opts = []
 
     class FakeYDL:
         def __init__(self, opts):
+            self.opts = opts
             captured_opts.append(dict(opts))
             assert os.path.isfile(opts["cookiefile"])
 
@@ -68,15 +69,62 @@ def test_download_audio_and_video_receive_cookiefile(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
+        def extract_info(self, url, download=False):
+            return {"title": "Test Video", "duration": 10.0}
+
         def download(self, urls):
+            outtmpl = self.opts["outtmpl"]
+            with open(outtmpl, "wb") as f:
+                f.write(b"fake-media-bytes")
             return 0
 
-    with patch.object(youtube_service.yt_dlp, "YoutubeDL", FakeYDL):
-        assert youtube_service.download_youtube_audio("https://youtu.be/dQw4w9WgXcQ", "out.wav") is True
-        assert youtube_service.download_youtube_video("https://youtu.be/dQw4w9WgXcQ", "out.mp4") is True
+    audio_out = str(tmp_path / "audio.wav")
+    video_out = str(tmp_path / "video.mp4")
 
-    assert len(captured_opts) == 2
+    with patch.object(youtube_service.yt_dlp, "YoutubeDL", FakeYDL):
+        meta = youtube_service.fetch_youtube_metadata("https://youtu.be/dQw4w9WgXcQ")
+        assert meta["title"] == "Test Video"
+        assert youtube_service.download_youtube_audio("https://youtu.be/dQw4w9WgXcQ", audio_out) is True
+        assert youtube_service.download_youtube_video("https://youtu.be/dQw4w9WgXcQ", video_out) is True
+
+    assert len(captured_opts) == 3
     for opts in captured_opts:
         assert "cookiefile" in opts
-        assert opts["extractor_args"] == {"youtube": {"player_client": ["web"]}}
+        assert "extractor_args" not in opts
         assert not os.path.exists(opts["cookiefile"])
+
+
+def test_empty_or_missing_downloads_are_rejected(monkeypatch, tmp_path):
+    monkeypatch.setattr(youtube_service.settings, "YOUTUBE_COOKIES", "")
+
+    class EmptyYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def download(self, urls):
+            # Create an empty 0-byte file
+            with open(self.opts["outtmpl"], "wb"):
+                pass
+            return 0
+
+    audio_out = str(tmp_path / "empty.wav")
+    video_out = str(tmp_path / "empty.mp4")
+
+    with patch.object(youtube_service.yt_dlp, "YoutubeDL", EmptyYDL):
+        assert youtube_service.download_youtube_audio("https://youtu.be/dQw4w9WgXcQ", audio_out) is False
+        assert youtube_service.download_youtube_video("https://youtu.be/dQw4w9WgXcQ", video_out) is False
+
+
+def test_classify_ytdlp_error():
+    assert "player URL" in youtube_service._classify_ytdlp_error("ERROR: No player URL available", "Audio")
+    assert "bot verification" in youtube_service._classify_ytdlp_error("Sign in to confirm you're not a bot", "Audio")
+    assert "403 Forbidden" in youtube_service._classify_ytdlp_error("HTTP Error 403: Forbidden", "Video")
+    assert "cookies" in youtube_service._classify_ytdlp_error("cookie file is invalid", "Audio").lower()
+    assert "FFmpeg" in youtube_service._classify_ytdlp_error("ffmpeg exited with code 1", "Audio")
+    assert "timeout" in youtube_service._classify_ytdlp_error("The read operation timed out", "Video").lower()

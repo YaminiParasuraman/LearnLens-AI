@@ -60,6 +60,11 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(_run_startup_init)
             app.state.startup_ready = True
             startup_logger.info("Startup readiness changed to true.")
+            try:
+                import yt_dlp
+                startup_logger.info("yt-dlp version: %s", yt_dlp.version.__version__)
+            except Exception:
+                pass
             startup_logger.info("Background startup initialization completed.")
         except Exception as exc:
             app.state.startup_error = str(exc)
