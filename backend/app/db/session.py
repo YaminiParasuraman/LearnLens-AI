@@ -41,6 +41,33 @@ else:
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def _add_missing_columns(conn):
+    """Add any model column that an older PostgreSQL table does not have yet."""
+    from sqlalchemy import inspect, text
+    from app.db.base import Base
+
+    inspector = inspect(conn)
+    quote = conn.dialect.identifier_preparer.quote
+    for table in Base.metadata.sorted_tables:
+        if not inspector.has_table(table.name):
+            continue
+        existing = {c["name"] for c in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in existing:
+                continue
+            sql = (
+                f"ALTER TABLE {quote(table.name)} ADD COLUMN IF NOT EXISTS "
+                f"{quote(column.name)} {column.type.compile(conn.dialect)}"
+            )
+            default = getattr(column.default, "arg", None)
+            if isinstance(default, (int, str)):
+                value = str(default).replace("'", "''")
+                sql += f" DEFAULT '{value}'"
+                if not column.nullable:
+                    sql += " NOT NULL"
+            conn.execute(text(sql))
+
+
 def migrate_db_columns():
     """Ensure newly added columns exist in PostgreSQL or SQLite without losing data."""
     if not IS_SQLITE:
@@ -126,6 +153,7 @@ def migrate_db_columns():
                         ELSE 'pending'
                     END
                 """))
+            _add_missing_columns(conn)
         return
     from sqlalchemy import text
     try:
