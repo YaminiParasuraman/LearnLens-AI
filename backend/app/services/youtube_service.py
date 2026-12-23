@@ -12,11 +12,25 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _is_valid_netscape_cookies(content: str) -> bool:
+    """Validate that content looks like Netscape HTTP Cookie File format."""
+    if not content:
+        return False
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    if not lines:
+        return False
+    if any(line.startswith(("# Netscape HTTP Cookie File", "# HTTP Cookie File")) for line in lines):
+        return True
+    # Also accept tab-separated Netscape cookie lines (7 fields)
+    return any(not line.startswith("#") and len(line.split("\t")) == 7 for line in lines)
+
+
 @contextlib.contextmanager
 def _youtube_cookiefile():
     """Return a cookie file path for yt-dlp from YOUTUBE_COOKIES (path or raw Netscape text)."""
     cookies = (settings.YOUTUBE_COOKIES or "").strip()
     if not cookies:
+        logger.debug("YOUTUBE_COOKIES not configured; proceeding without cookies.")
         yield None
         return
 
@@ -29,6 +43,11 @@ def _youtube_cookiefile():
         yield str(base_relative)
         return
 
+    if not _is_valid_netscape_cookies(cookies):
+        logger.warning("YOUTUBE_COOKIES is not valid Netscape cookie content; ignoring.")
+        yield None
+        return
+
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -36,6 +55,10 @@ def _youtube_cookiefile():
         ) as tmp:
             tmp.write(cookies)
             tmp_path = tmp.name
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
         yield tmp_path
     finally:
         if tmp_path and os.path.exists(tmp_path):
@@ -43,6 +66,24 @@ def _youtube_cookiefile():
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+def _classify_ytdlp_error(err_msg: str, context: str) -> Optional[str]:
+    """Return a safe, user-friendly error message for known yt-dlp failures."""
+    lower = err_msg.lower()
+    if "not a bot" in lower or "sign in to confirm" in lower:
+        return f"{context}: YouTube bot verification triggered. Refresh YOUTUBE_COOKIES."
+    if "http error 403" in lower or "403 forbidden" in lower:
+        return f"{context}: YouTube returned HTTP 403 Forbidden."
+    if "private video" in lower:
+        return f"{context}: This YouTube video is private. Access is restricted."
+    if "sign in to confirm your age" in lower or "login" in lower:
+        return f"{context}: This YouTube video has age or login restrictions."
+    if "video unavailable" in lower:
+        return f"{context}: Video is unavailable or has been removed."
+    if "drm" in lower:
+        return f"{context}: Video is DRM-protected and cannot be accessed."
+    return None
 
 def extract_youtube_video_id(url: str) -> Optional[str]:
     """
@@ -213,8 +254,9 @@ def download_youtube_audio(url: str, output_path: str) -> bool:
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp audio download failed for {url}: {err_msg}")
-        if "Private video" in err_msg or "login" in err_msg.lower():
-            raise ValueError("Audio fallback unavailable: Video is private or login-restricted.")
+        friendly = _classify_ytdlp_error(err_msg, "Audio download failed")
+        if friendly and ("private" in friendly.lower() or "login" in friendly.lower()):
+            raise ValueError(friendly)
         return False
 
 
@@ -244,10 +286,7 @@ def download_youtube_video(url: str, output_path: str) -> bool:
     except Exception as e:
         err_msg = str(e)
         logger.warning(f"yt-dlp video download failed for {url}: {err_msg}")
-        if "Private video" in err_msg or "login" in err_msg.lower():
-            raise ValueError("Video download unavailable: Video is private or login-restricted.")
-        if "Video unavailable" in err_msg:
-            raise ValueError("Video is unavailable or has been removed.")
-        if "DRM" in err_msg:
-            raise ValueError("Video is DRM-protected and cannot be accessed.")
+        friendly = _classify_ytdlp_error(err_msg, "Frame video download failed")
+        if friendly and any(k in friendly.lower() for k in ("private", "login", "unavailable", "drm")):
+            raise ValueError(friendly)
         return False
