@@ -88,3 +88,6 @@ venv/
 # Node modules
 node_modules/
 *.bak
+
+# YouTube cookies
+www.youtube.com_cookies.txt

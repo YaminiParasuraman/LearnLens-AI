@@ -14,10 +14,19 @@ logger = logging.getLogger(__name__)
 
 @contextlib.contextmanager
 def _youtube_cookiefile():
-    """Write YOUTUBE_COOKIES to a temporary Netscape cookie file for yt-dlp, if configured."""
+    """Return a cookie file path for yt-dlp from YOUTUBE_COOKIES (path or raw Netscape text)."""
     cookies = (settings.YOUTUBE_COOKIES or "").strip()
     if not cookies:
         yield None
+        return
+
+    if os.path.isfile(cookies):
+        yield cookies
+        return
+
+    base_relative = settings.BASE_DIR / cookies
+    if base_relative.is_file():
+        yield str(base_relative)
         return
 
     tmp_path = None
