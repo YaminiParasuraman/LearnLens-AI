@@ -23,7 +23,7 @@ import {
   subscribeToDataChanges
 } from '../services/api';
 import { stripNoteTimestampReferences } from '../utils/studyNotes';
-import AuthenticatedFrameImage from '../components/video/AuthenticatedFrameImage';
+import AuthenticatedFrameImage from '../features/video/AuthenticatedFrameImage';
 
 const SECTION_CONFIG = {
   introduction: {

@@ -15,8 +15,8 @@ import {
   ShieldCheck,
   FileText
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import ThemeToggle from '../components/common/ThemeToggle';
+import { useAuth } from '../context/AuthContext';
+import ThemeToggle from '../components/ui/ThemeToggle';
 
 export default function RegisterPage({ onNavigate }) {
   const { register } = useAuth();

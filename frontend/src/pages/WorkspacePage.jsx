@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
-import VideoPlayer from '../components/video/VideoPlayer';
-import ChatBox from '../components/chat/ChatBox';
+import VideoPlayer from '../features/video/VideoPlayer';
+import ChatBox from '../features/chat/ChatBox';
 import { ArrowLeft } from 'lucide-react';
 
 export default function WorkspacePage({ video, onBack }) {

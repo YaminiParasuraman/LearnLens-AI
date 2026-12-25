@@ -25,7 +25,7 @@ wheels/
 htmlcov/
 venv/
 ENV/
-.venv
+.venv/
 
 # Node / React
 node_modules/
@@ -38,59 +38,36 @@ dist/
 
 # Environment variables & secrets
 .env
-*.env.local
+.env.*
+!.env.example
+!.env.worker.example
 
-# Database & Uploads
+# Database & Storage
 *.db
 *.sqlite3
 *.db-shm
 *.db-wal
-backend/data/uploads/*
-!backend/data/uploads/.gitkeep
+database/*.db*
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/generated/
+storage/temp/
+data/tessdata/*.traineddata
 
-# Extracted video frames
-backend/data/frames/
+# Test & Playwright outputs
+test_results.json
+test_run_results.json
+frontend/playwright-report/
+frontend/test-results/
 
-# Tesseract trained model data (download separately via requirements.txt instructions)
-backend/data/tessdata/*.traineddata
+# YouTube cookies
+*cookies*.txt
 
 # IDEs & OS
 .vscode/
 .idea/
 *.swp
 *.swo
+*.bak
 .DS_Store
 Thumbs.db
-.env
-.env.*
-!.env.example
-node_modules/
-venv/
-.venv/
-__pycache__/
-*.pyc
-# SQLite database temporary files
-*.db-shm
-*.db-wal
-
-# Python cache
-__pycache__/
-*.pyc
-
-# Environment files
-.env
-.env.*
-
-# Virtual environments
-venv/
-.venv/
-
-# Node modules
-node_modules/
-*.bak
-
-# YouTube cookies
-www.youtube.com_cookies.txt
-
-# Local YouTube worker config
-.env.worker

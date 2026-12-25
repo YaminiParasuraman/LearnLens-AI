@@ -5,8 +5,8 @@ import {
   Save, RotateCcw, Camera, Trash2, LogOut, Eye, EyeOff, Download, ChevronRight,
   CheckCircle2, AlertCircle, Loader2, KeyRound, Menu, X
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import { usePreferences, DEFAULT_PREFERENCES } from '../contexts/PreferencesContext';
+import { useAuth } from '../context/AuthContext';
+import { usePreferences, DEFAULT_PREFERENCES } from '../context/PreferencesContext';
 import {
   updateUserProfile, updateUserPassword, clearUserChatHistory,
   fetchStorageSummary, exportPersonalData, deleteUserAccount,

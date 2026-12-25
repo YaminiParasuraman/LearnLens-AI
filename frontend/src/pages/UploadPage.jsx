@@ -13,7 +13,7 @@ import {
   Info
 } from 'lucide-react';
 import { uploadVideo } from '../services/api';
-import { usePreferences } from '../contexts/PreferencesContext';
+import { usePreferences } from '../context/PreferencesContext';
 
 const ALLOWED_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'];
 const MAX_SIZE_MB = 100;

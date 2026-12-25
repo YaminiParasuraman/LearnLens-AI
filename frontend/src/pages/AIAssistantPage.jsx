@@ -12,8 +12,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { fetchVideos, subscribeToDataChanges } from '../services/api';
-import AssistantMessage from '../components/assistant/AssistantMessage';
-import useAssistantChat from '../components/assistant/useAssistantChat';
+import AssistantMessage from '../features/assistant/AssistantMessage';
+import useAssistantChat from '../features/assistant/useAssistantChat';
 
 const SUGGESTED_QUESTIONS = [
   'Explain this concept simply.',

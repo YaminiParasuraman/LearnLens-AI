@@ -1,10 +1,10 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { useAuth } from './contexts/AuthContext';
+import { useAuth } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
-import Sidebar from './components/sidebar/Sidebar';
-import TopNav from './components/navigation/TopNav';
-import MobileBottomNav from './components/navigation/MobileBottomNav';
+import Sidebar from './components/layout/Sidebar';
+import TopNav from './components/layout/TopNav';
+import MobileBottomNav from './components/layout/MobileBottomNav';
 import Dashboard from './pages/Dashboard';
 import VideoLibraryPage from './pages/VideoLibraryPage';
 import AIAssistantPage from './pages/AIAssistantPage';

@@ -13,8 +13,8 @@ import {
   HelpCircle,
   X
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import ThemeToggle from '../components/common/ThemeToggle';
+import { useAuth } from '../context/AuthContext';
+import ThemeToggle from '../components/ui/ThemeToggle';
 
 export default function LoginPage({ onNavigate }) {
   const { login } = useAuth();

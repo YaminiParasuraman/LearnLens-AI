@@ -12,14 +12,14 @@ import {
   ArrowRight,
   Clock
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../context/AuthContext';
 import { fetchVideos, subscribeToDataChanges } from '../services/api';
-import StatsCards from '../components/stats/StatsCards';
-import VideoSection from '../components/video/VideoSection';
-import AIAssistant from '../components/assistant/AIAssistant';
-import StudyNotesCard from '../components/notes/StudyNotesCard';
-import QuizCard from '../components/quiz/QuizCard';
-import QuickActionsCard from '../components/actions/QuickActionsCard';
+import StatsCards from '../components/ui/StatsCards';
+import VideoSection from '../features/video/VideoSection';
+import AIAssistant from '../features/assistant/AIAssistant';
+import StudyNotesCard from '../features/notes/StudyNotesCard';
+import QuizCard from '../features/quiz/QuizCard';
+import QuickActionsCard from '../components/ui/QuickActionsCard';
 
 function getYouTubeThumbnail(url) {
   if (!url) return null;

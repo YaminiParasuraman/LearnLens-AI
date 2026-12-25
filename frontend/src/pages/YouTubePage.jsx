@@ -15,7 +15,7 @@ import {
   Info
 } from 'lucide-react';
 import { addYouTubeVideo, fetchVideoStatus } from '../services/api';
-import { usePreferences } from '../contexts/PreferencesContext';
+import { usePreferences } from '../context/PreferencesContext';
 
 const YOUTUBE_URL_REGEX = /^(https?:\/\/)?(www\.)?(youtube\.com\/(watch\?v=|embed\/|v\/|shorts\/)|youtu\.be\/)[a-zA-Z0-9_-]{11}/;
 
